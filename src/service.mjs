@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sendingKind, checkCopy, checkDigest, keepReceived, mimeOf } from './attachments.mjs';
 import { DAMAGED, writeJson, readWithStatus, readJson, readOrFail, cleanOld, listJson } from './files.mjs';
-import { DEFAULT_OWNER, numberDigest, readList, sameNumber } from './contacts.mjs';
+import { DEFAULT_OWNER, checkNewGroup, numberDigest, readList, sameNumber, saveNewGroup } from './contacts.mjs';
 import { Addresses } from './addresses.mjs';
 import { translate } from './message.mjs';
 import { isGroup, addressOf, EngineError, numberOf } from './engine.mjs';
@@ -199,6 +199,7 @@ export class Service {
     await this.#attemptAsync('delivery', () => this.#deliverSome());
     await this.#attemptAsync('doctor', () => this.#doctorIfAsked());
     await this.#attemptAsync('groups', () => this.#groupsIfAsked());
+    await this.#attemptAsync('create_group', () => this.#createGroupIfAsked());
     if (!this.connected) {
       const opening = ['connecting', 'opening'].includes(this.connection.reason) && this.now() - this.started < 60_000;
       this.#attempt('queue', () => this.#markWaiting(opening ? 'connecting' : ['no_login', 'no_contacts'].includes(this.connection.reason) ? this.connection.reason : 'disconnected'));
@@ -319,6 +320,35 @@ export class Service {
     fs.rmSync(file, { force: true });
     const groups = (await this.engine.groups()).map((g) => ({ ...g, alias: this.conversations.find((x) => x.id === g.id)?.alias ?? null }));
     writeJson(this.c.groups, { at: this.now(), groups });
+  }
+
+  /**
+   * `npm run create-group`: creates a group with only the owner and adds it to `contacts.json`. The request is deleted before creating,
+   * so there are never two groups.
+   */
+  async #createGroupIfAsked() {
+    const file = path.join(this.c.commands, 'create-group');
+    if (!fs.existsSync(file) || !this.connected) return;
+    const asked = readJson(file, {});
+    fs.rmSync(file, { force: true });
+    const answer = (r) => writeJson(this.c.groupCreated, { at: this.now(), ...r });
+    const { notifyTo } = this.contacts ?? {};
+    const owner = this.addresses.canonical(notifyTo);
+    const refused = checkNewGroup(this.c.contacts, asked) ?? (owner ? null : 'owner_unchecked');
+    if (refused) { answer({ refused }); return; }
+    let id;
+    try {
+      ({ id } = await this.engine.createGroup(asked.name, [addressOf(owner)]));
+    } catch (e) {
+      // The request left: the group may exist even without an answer.
+      this.log('group_not_confirmed', { code: errorCode(e) });
+      answer({ error: errorCode(e) });
+      return;
+    }
+    // From here on the group exists: a failure is told as such, never as "nothing was created".
+    const saved = this.#attempt('save_group', () => saveNewGroup(this.c.contacts, { ...asked, id })) === true;
+    const numbers = await this.engine.participants(id).catch(() => []);
+    answer({ saved, ownerIn: numbers.some((n) => this.addresses.matches(n, notifyTo) === true) });
   }
 
   // ---------------------------------------------------------------- queue

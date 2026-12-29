@@ -84,6 +84,7 @@ the first command is found by your terminal.
 | `npm run doctor` | says if login, target and conversations are right, without sending anything |
 | `npm run start`, `npm run stop` | runs in this terminal; stops, and the agents do not restart it by themselves |
 | `npm run groups` | shows the groups of the second number, with the id |
+| `npm run create-group -- <alias> <project> "<name>"` | creates a group with only you in it and adds it to `contacts.json` |
 | `npm run courier -- <command>` | notify, ask, send, read and status from the terminal |
 | `npm run register`, `npm run unregister` | adds the courier to the agents and takes it out ([details](docs/agents.md)) |
 | `npm run pair`, `npm run target` | changes the login; confirms a new destination number |

@@ -19,7 +19,7 @@ const all = (re) => DOCS.flatMap(({ file, text }) => [...text.matchAll(re)].map(
 
 test('documents: every npm command exists, with the options it takes', () => {
   const { scripts } = JSON.parse(read('package.json'));
-  const uses = all(/npm (?:--prefix <[^>]+> )?run ([a-z:]+)(?: -- ([^`\n#]*))?/g);
+  const uses = all(/npm (?:--prefix <[^>]+> )?run ([a-z:-]+)(?: -- ([^`\n#]*))?/g);
   assert.ok(uses.length > 30);
   // The migration guide also sends the person to the old program, which has its own names.
   const OLD_PROGRAM = ['desligar', 'ligar'];

@@ -66,6 +66,12 @@ export class FakeWhatsapp {
         return server.notOnWhatsapp.has(number) ? [] : [{ jid: pn(server.canonicals.get(number) ?? number), exists: true }];
       },
       groupMetadata: async (id) => server.groups.get(id) ?? (() => { throw new Boom('forbidden', { statusCode: 403 }); })(),
+      groupCreate: async (subject, participants) => {
+        if (server.failCreate) throw new Boom('rate', { statusCode: 429 });
+        const g = { id: `777-${server.groups.size}@g.us`, subject, participants: server.inviteOnly ? [] : participants.map((p) => ({ id: p, phoneNumber: p })) };
+        server.groups.set(g.id, g);
+        return g;
+      },
       groupFetchAllParticipating: async () => Object.fromEntries(server.groups),
       updateMediaMessage: async (m) => m,
       sendMessage: async (jid, c, { messageId: id = 'r' } = {}) => {

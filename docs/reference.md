@@ -61,8 +61,12 @@ If it restarts, it continues where it stopped. Only a drop at the moment of deli
 ## Groups and other people
 
 `npm run setup` registers them. By hand, they are entries in `conversations`, in `contacts.json`, as in
-[contacts.example.json](../contacts.example.json). It takes effect right away. First put the second number in the group, from the phone; `npm run groups`
-shows the `id`.
+[contacts.example.json](../contacts.example.json). It takes effect right away.
+
+**A new group, with only you:** with the courier running, `npm run create-group -- my-group my-project "Group name"`. It creates the group, adds you and
+writes the entry in `contacts.json`. Add other people from the phone and in `participants`. If your privacy settings require an invite, the command says so.
+
+**A group that already exists:** put the second number in it, from the phone; `npm run groups` shows the `id`.
 
 | Field | Rule |
 | --- | --- |
@@ -213,6 +217,7 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `code.json` (temporary, only during `npm run setup`) | no: the connection code | no | connecting, the courier stopping or the next attempt |
 | `pairing.json` | a salted digest. Whoever has the file can test numbers until one is found | no | you change the target |
 | `groups.json` | no: ids and group names | no | it is deleted when shown, or in 1 minute with the courier running |
+| `group-created.json` (the new group's result) | no | no | it is deleted when read |
 
 The message of a conversation that is not on the list never goes to disk. The id of an old group may carry the number of whoever created it. The history of
 the conversations also stays in the WhatsApp of the two numbers.

@@ -409,6 +409,13 @@ export class Engine {
     return Object.values(all).map((g) => ({ id: g.id, name: g.subject }));
   }
 
+  /** Creates a group with these addresses and returns `{ id }`. Whoever does not let contacts add them stays out: see `participants`. */
+  async createGroup(name, addresses) {
+    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    const g = await this.#withTimeout(this.socket.groupCreate(name, addresses));
+    return { id: g.id };
+  }
+
   /** Numbers of a group's participants; null in place of whoever the server does not give the number for. */
   async participants(id) {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');
