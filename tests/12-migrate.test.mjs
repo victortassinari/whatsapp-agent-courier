@@ -300,8 +300,10 @@ test('new folder with a login and no contacts.json is refused, with its login in
   assert.equal(migrate({ from: oldDir, to: newDirPath }).reason, 'target_not_empty');
   fs.rmSync(path.join(newDirPath, 'notes.txt'));
   writeJson(path.join(newDirPath, 'config.json'), { language: 'pt-BR' });
+  fs.writeFileSync(path.join(newDirPath, 'voice.env'), 'ELEVENLABS_VOICE=fake\n');
   const r = migrate({ from: oldDir, to: newDirPath });
   assert.equal(r.aside, `${newDirPath}.before-migration-1`);
+  assert.equal(fs.readFileSync(path.join(newDirPath, 'voice.env'), 'utf8'), 'ELEVENLABS_VOICE=fake\n');
   assert.deepEqual(readJson(path.join(r.aside, 'config.json')), { language: 'pt-BR' });
   assert.deepEqual([readJson(path.join(newDirPath, 'config.json')).language, readJson(path.join(newDirPath, 'config.json')).dailyLimit], ['pt-BR', 20]);
 });

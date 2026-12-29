@@ -28,6 +28,7 @@ Each received message is one JSON line:
 | `conversation`, `from`, `role`, `permission` | where it came from and who wrote it, by alias |
 | `text`, `time`, `question`, `attachments` | the content, the question it answers, and the file paths |
 | `written` | when the person wrote, if the message waited more than 2 minutes |
+| `reply_with`, `how_to_reply` | `voice` or `text`, from `replyWithVoice`; and, for voice, what the agent should do. See [voice replies](voice.md) |
 | `mentioned`, `edited`, `forwarded` | someone mentioned the courier; replaces what was said before; the words are from someone else |
 
 Edited the message? The new version arrives as another one, with `edited`. If WhatsApp does not let us prove who edited it, it arrives without authority:
@@ -125,6 +126,8 @@ receives the audio path at the end of the line and writes the text to standard o
 
 It is optional and the courier does not send the audio anywhere else. If the program fails, the audio is delivered anyway.
 
+**Answering with a voice message** is another setting, with an outside service: see [voice replies](voice.md).
+
 ## Limits
 
 Create `config.json` in the data folder with only what you want to change. It takes effect right away.
@@ -142,15 +145,17 @@ Create `config.json` in the data folder with only what you want to change. It ta
   "react": true,
   "filterOwnerSecrets": true,
   "language": "en",
+  "replyWithVoice": [],
   "files": { "mediaMB": 64, "documentMB": 100, "receivedMB": 200, "perRequest": 10 }
 }
 ```
 
 - `language`: texts people read, `en` (default) or `pt-BR`. Messages and errors for agents are always in English.
+- `replyWithVoice`: aliases of the conversations that agents answer with a voice message. It needs a key: see [voice replies](voice.md).
 - `dailyLimit`: `null` is no limit, the default. With a number, the courier stops when it gets there and goes on the next day.
 - Urgent passes the quiet hours and has a reserve beyond the cap, if there is one, but it respects the interval. `"quietHours": null` turns quiet hours off.
 - `react`: the 👍 after delivering the message. If a file was missing, it does not react.
-- `filterOwnerSecrets: false` turns the secret filter off **only in the owner's conversation**. What passes stays in the WhatsApp history of the two
+- `filterOwnerSecrets: false` turns the secret filter off **only in the owner's conversation**, and never for `speak`. What passes stays in the WhatsApp history of the two
   numbers. In the other conversations the filter never turns off, and credential files are always refused.
 - The interval never goes below 10 seconds, even if the file asks for it.
 - `maxLength`: the longest text of one message, in characters, up to 3000. A longer one is refused.
@@ -185,6 +190,7 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 - **baileys and what it brings run as your user.** They are 51 packages, with pinned version and digest, and none of them runs a program when installed.
 - **A power loss at the exact moment a message arrives can lose it.** You notice by the missing 👍.
 - **The secret filter misses in both directions.** It blocks known formats.
+- **What is spoken leaves your computer.** With `voice.env`, the text of `speak` goes to ElevenLabs, and what happens there follows its terms.
 - **In a group,** start with everyone on `read` and check that each person arrives with the right alias before giving `execute`.
 
 ## Inside
@@ -199,6 +205,7 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 | `src/contacts.mjs`, `rules.mjs`, `secrets.mjs`, `attachments.mjs`, `locales.mjs` | numbers and permissions, limits, filters, files, and texts in `en` and `pt-BR` |
 | `src/migrate.mjs` | copies an old data folder to the new contract, without deleting the old one |
 | `client/core.py`, `courier.py`, `courier_mcp.py`, `register.py` | the agent side, with only the Python standard library |
+| `client/voice.py` | cleans the text, asks ElevenLabs for the audio and records the cost |
 | `shared/` | secret and file patterns, used by both sides |
 
 ### What stays on disk
@@ -217,6 +224,8 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `receipts/`, `state.json`, `courier.log` | no | no | receipts, `keepDays`; the log keeps 2 files of 1 MB |
 | `code.json` (temporary, only during `npm run setup`) | no: the connection code | no | connecting, the courier stopping or the next attempt |
 | `pairing.json` | a salted digest. Whoever has the file can test numbers until one is found | no | you change the target |
+| `voice.env` | no: the ElevenLabs key and the voice ID | no | you delete it |
+| `voice-usage.json` | no: date, characters, model and credits of each audio | no | you delete it |
 | `groups.json` | no: ids and group names | no | it is deleted when shown, or in 1 minute with the courier running |
 | `group-created.json` (the new group's result) | no | no | it is deleted when read |
 

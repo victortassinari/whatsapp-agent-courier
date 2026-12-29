@@ -6,7 +6,7 @@ description: Notifies the owner on WhatsApp, asks and waits for the answer, send
 # WhatsApp Agent Courier
 
 The owner is the person you work for. The courier carries your message to their WhatsApp and brings the answer back. The tools belong to the
-`whatsapp-agent-courier` MCP: `notify`, `ask`, `send_file`, `read_replies` and `status`. Listening is a terminal command.
+`whatsapp-agent-courier` MCP: `notify`, `ask`, `send_file`, `speak`, `read_replies` and `status`. Listening is a terminal command.
 
 ## When to notify
 
@@ -46,6 +46,23 @@ each one rings someone's phone. Put everything in one message.
 - Photo and video go as media. `as_document: true` keeps WhatsApp from reducing the quality.
 - If one file of the batch is refused, none goes out.
 - Look at the file before sending: a print can show a password, and images are not checked inside.
+
+## Replying by voice
+
+Each message you read carries `reply_with`. **When it is `voice`, answer with `speak`**, and also when the person asks for audio. When it is `text`, use
+`notify`.
+
+```json
+{"text": "The migration is done, and all the tests passed. I only need you to approve it."}
+```
+
+- Write the way people talk: short sentences, no lists or code, acronyms and amounts spelled out, up to 1000 characters.
+- A link, code, a table, a number to copy, an image and a file go by `notify` or `send_file`, even when `reply_with` is `voice`.
+- If the voice fails, send the same answer with `notify`: never leave the person without one.
+- The text goes to ElevenLabs, an outside service, paid per character. Never speak a password, client data or other personal data.
+- In a group, `mention` takes the aliases of who to mention right after the audio.
+- Setting up the key and the voice is the owner's job (`docs/voice.md`, in the courier folder). Never ask for the key in the conversation, and never open
+  `voice.env`.
 
 ## Listening: a monitor in this session
 

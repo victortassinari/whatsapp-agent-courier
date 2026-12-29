@@ -25,7 +25,12 @@ export const DEFAULT_CONFIG = {
   filterOwnerSecrets: true,
   /** Language of the messages people read: `en` or `pt-BR`. */
   language: 'en',
+  /** Aliases of the conversations agents answer by voice. Only the client uses it, to fill in `reply_with`. */
+  replyWithVoice: [],
 };
+
+/** Characters spoken in one voice message. The same number is in `client/voice.py`. */
+const MAX_SPOKEN = 1000;
 
 const numberIn = (v, fallback, min, max) => (Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback);
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -48,6 +53,7 @@ export function readConfig(raw) {
     // Only `false`, spelled like that, turns it off: a wrong value or a damaged file leaves it on.
     filterOwnerSecrets: b.filterOwnerSecrets !== false,
     language: b.language === 'pt-BR' ? 'pt-BR' : 'en',
+    replyWithVoice: Array.isArray(b.replyWithVoice) ? b.replyWithVoice.filter(isAlias) : p.replyWithVoice,
     /** In bytes; in the configuration file, in MB: { "files": { "mediaMB": 64, "documentMB": 100, "receivedMB": 200 } }. */
     files: fileLimits(b),
     /** Local command that turns audio into text; null: the audio is delivered without text. */
@@ -97,9 +103,12 @@ const clean = (t, max) => String(t ?? '').replace(/[\p{Cc}\p{Cf}*_~`#[\]]/gu, ' 
 export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER) {
   if (!p || typeof p !== 'object') return { error: 'unreadable_request' };
   if (!/^\d{13}-[0-9a-f]{8}$/.test(p.id) || `${p.id}.json` !== fileName) return { error: 'unreadable_request' };
-  if (!/^#[a-z2-9]{4}$/.test(p.tag) || !['notice', 'question', 'file'].includes(p.type)) return { error: 'unreadable_request' };
-  const file = p.type === 'file' ? p.file : null;
-  if (p.type === 'file' && !(file && typeof file.name === 'string' && Number.isInteger(file.size) && /^[0-9a-f]{64}$/.test(file.sha256))) {
+  if (!/^#[a-z2-9]{4}$/.test(p.tag) || !['notice', 'question', 'file', 'voice'].includes(p.type)) return { error: 'unreadable_request' };
+  // In a voice message, the text is what was spoken: it comes along to go through the same checks.
+  const voice = p.type === 'voice';
+  const hasFile = voice || p.type === 'file';
+  const file = hasFile ? p.file : null;
+  if (hasFile && !(file && typeof file.name === 'string' && Number.isInteger(file.size) && /^[0-9a-f]{64}$/.test(file.sha256))) {
     return { error: 'unreadable_request' };
   }
   if (p.to != null && !isAlias(p.to)) return { error: 'unknown_recipient' };
@@ -107,11 +116,14 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER) {
   const plain = p.plain === true;
   const to = p.to == null || [DEFAULT_OWNER, owner].includes(p.to) ? null : p.to;
   if (plain && (p.type !== 'notice' || to)) return { error: 'plain_owner_only' };
-  if (typeof p.text !== 'string' || (!p.text.trim() && !file)) return { error: 'empty_text' };
+  if (typeof p.text !== 'string' || (!p.text.trim() && (voice || !file))) return { error: 'empty_text' };
   // Removes control characters, except line break (and tab, when the text is for copying).
   const withoutCr = p.text.replace(/\r\n?/g, '\n');
   const text = (plain ? withoutCr.replace(/[^\P{Cc}\n\t]/gu, '') : withoutCr.replace(/\t/g, ' ').replace(/[^\P{Cc}\n]/gu, '')).trim();
-  if (text.length > config.maxLength) return { error: 'text_too_long' };
+  if (text.length > Math.min(config.maxLength, voice ? MAX_SPOKEN : Infinity)) return { error: 'text_too_long' };
+  // Who to mention in the text that follows the audio. The courier checks later that they are in the group.
+  const mention = voice ? p.mention ?? [] : [];
+  if (!Array.isArray(mention) || mention.length > 20 || !mention.every(isAlias)) return { error: 'unreadable_request' };
   return {
     item: {
       id: p.id, tag: p.tag, type: p.type, text, urgent: p.urgent === true,
@@ -119,6 +131,7 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER) {
       created: Number(p.id.slice(0, 13)),
       ...(to ? { to } : {}),
       ...(plain ? { plain } : {}),
+      ...(mention.length ? { mention } : {}),
       ...(file && {
         file: { name: file.name, size: file.size, sha256: file.sha256, asDocument: file.asDocument === true },
         batch: /^[0-9a-f]{8}$/.test(p.batch) ? p.batch : null,
@@ -132,8 +145,11 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER) {
 export function repeatKey(item) {
   // In a code to copy, uppercase and space make a difference: two similar ones are not the same.
   const t = item.plain ? `plain\n${item.text}` : item.text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
-  return createHash('sha256').update([item.type, item.agent, item.project, t, item.file?.sha256 ?? '', item.file?.name ?? '', item.file?.asDocument ?? '',
-    ...(item.to ? [item.to] : [])].join('\n')).digest('hex').slice(0, 32);
+  // The same speech comes out different every time it is generated: in a voice message only the text counts. `_already_spoken`, in client/core.py,
+  // does this same calculation.
+  const file = item.type === 'voice' ? null : item.file;
+  return createHash('sha256').update([item.type, item.agent, item.project, t, file?.sha256 ?? '', file?.name ?? '', file?.asDocument ?? '',
+    ...(item.to ? [item.to] : []), ...(item.mention ? [`@${item.mention.join(' ')}`] : [])].join('\n')).digest('hex').slice(0, 32);
 }
 
 /**
@@ -152,6 +168,10 @@ export function buildMessage(item, times = 1, inGroup = false, L = locale('en'))
   else if (item.type === 'question') lines.push(L.message.replyHere(item.tag));
   return lines.join('\n');
 }
+
+/** A voice message has no caption: who sent it and the tag to answer with go in this text, right after it. */
+export const buildSignature = ({ agent, project, tag, mention = [] }, L = locale('en')) =>
+  [`*[${agent} · ${project}]* ${tag}\n${L.message.voiceAbove}`, ...mention.map((x) => `@${x}`)].join(' ');
 
 /**
  * `@alias` of a group participant becomes a real mention: the person's phone rings and their name appears in place. `canonical` gives the number

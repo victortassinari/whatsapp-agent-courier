@@ -86,7 +86,7 @@ test('documents: data files and folders are the ones the code uses', () => {
 test('documents: tools and message fields have the names of the MCP server', () => {
   const server = read('client/courier_mcp.py');
   const tools = [...server.matchAll(/^ {8}"name": "([a-z_]+)"/gm)].map((m) => m[1]);
-  assert.deepEqual(tools, ['notify', 'ask', 'send_file', 'read_replies', 'status']);
+  assert.deepEqual(tools, ['notify', 'ask', 'send_file', 'speak', 'read_replies', 'status']);
   for (const { file, m: [name, tool] } of all(/mcp__whatsapp-agent-courier__([a-z_]+)/g)) assert.ok(tools.includes(tool), `${file}: ${name}`);
   for (const file of ['skill/SKILL.md', 'snippets/global.md', 'snippets/project.md']) assert.match(read(file), /`notify`[\s\S]*`ask`/, file);
   const core = read('client/core.py');

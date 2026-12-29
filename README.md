@@ -3,8 +3,8 @@
 [Português](README.pt-BR.md)
 
 Your coding agents message you on WhatsApp when they finish or get stuck, and they read your reply. It works with Claude Code, Codex, opencode, Grok,
-Antigravity and Qwen Code, on Windows, Linux and WSL. It runs on your computer, with no third-party server in the middle. It is written to run on
-macOS too, but it has not been tested there yet.
+Antigravity and Qwen Code, on Windows, Linux and WSL. It runs on your computer, with no third-party server in the middle, except for
+[voice replies](docs/voice.md), which start turned off. It is written to run on macOS too, but it has not been tested there yet.
 
 > **Unofficial.** This project has no link to Meta or to WhatsApp. It uses the WhatsApp Web protocol through an open package, which the WhatsApp terms do
 > not provide for: **the sending account may be restricted or banned.** It is for your own notices, in low volume, to you and a few people who accepted to
@@ -24,6 +24,7 @@ The agent receives "B, and remind me on Monday", with proof that you wrote it, a
 
 - ask the agent to "keep listening to my WhatsApp" and send work from the phone;
 - receive prints, videos and PDFs, and send photos, documents and audio;
+- get [spoken answers](docs/voice.md), as voice messages, if you add an ElevenLabs key;
 - put the courier in a group, with one permission per person.
 
 ## Install
@@ -68,6 +69,7 @@ From the terminal it is the same:
 npm run courier -- notify "the migration is done"
 npm run courier -- ask "should I go with option B?" --timeout 600
 npm run courier -- send screenshot.png --caption "how it came out"
+npm run courier -- speak "the migration is done"      # voice message, after you set up a key
 ```
 
 From another folder: `npm --prefix <courier folder> run courier -- ...`. Without npm: `python client/courier.py ...` on Windows and
@@ -85,7 +87,7 @@ the first command is found by your terminal.
 | `npm run start`, `npm run stop` | runs in this terminal; stops, and the agents do not restart it by themselves |
 | `npm run groups` | shows the groups of the second number, with the id |
 | `npm run create-group -- <alias> <project> "<name>"` | creates a group with only you in it and adds it to `contacts.json` |
-| `npm run courier -- <command>` | notify, ask, send, read and status from the terminal |
+| `npm run courier -- <command>` | notify, ask, send, speak, read and status from the terminal |
 | `npm run register`, `npm run unregister` | adds the courier to the agents and takes it out ([details](docs/agents.md)) |
 | `npm run pair`, `npm run target` | changes the login; confirms a new destination number |
 | `npm run update` | updates the package that talks to WhatsApp, tests, and rolls back if something fails |
@@ -93,6 +95,13 @@ the first command is found by your terminal.
 
 For the agent to know when to notify and when not to, install the [skill](skill/README.md) (`npm run register -- --skill`) or copy one of the
 [ready snippets](snippets/README.md). The full manual is in [docs/reference.md](docs/reference.md).
+
+## Voice replies
+
+Off by default. With your own ElevenLabs key, the agent can answer with a voice message: when you ask for audio, or always, in the conversations you list
+in `replyWithVoice`. **The spoken text goes to ElevenLabs**, which charges per character. Create a key with only Text to Speech and a monthly limit, copy
+`voice.env.example` to the data folder as `voice.env`, and fill in the key and the ID of a voice. The steps, the price and the care to take are in
+[docs/voice.md](docs/voice.md).
 
 ## How it works
 
@@ -123,6 +132,8 @@ WhatsApp server confirms.
 - **Where numbers live on disk:** in `contacts.json`, in the login (`session/`) and, for a few moments, in `incoming/`, which keeps each message with the
   address of who wrote it until it is delivered. The exact list is in [what stays on disk](docs/reference.md#what-stays-on-disk).
 - **A received file is never executed.** Audio becomes text only if you configure a program of your own computer for that.
+- **Voice replies send the spoken text to ElevenLabs**, and only that. Without `voice.env`, nothing goes there. A text that looks like a secret is refused
+  first, in every conversation.
 - **The data folder counts as a password.** `~/.whatsapp-agent-courier` holds the login of the second number: whoever copies it reads and writes as it.
   Do not sync it.
 - **Whoever uses your WhatsApp commands your agents.** Turn on two-step verification and check "Linked devices".
@@ -160,6 +171,7 @@ They change in `config.json`, in the data folder ([how](docs/reference.md#limits
 2. `npm run stop`
 3. On the second phone: WhatsApp > Linked devices > tap the device > Disconnect
 4. Delete the data folder (`~/.whatsapp-agent-courier`) and this folder. The data folder has the login, the numbers and the received files
+5. If you used voice replies, delete the key in ElevenLabs
 
 ## License
 

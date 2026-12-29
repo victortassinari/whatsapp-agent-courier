@@ -18,6 +18,11 @@ seen.json
 counter.json
 groups.json
 group-created.json
+voice.env
+voice.env.*
+!voice.env.example
+voice-usage.json
+voice-usage.lock
 session/
 session-*/
 received/
