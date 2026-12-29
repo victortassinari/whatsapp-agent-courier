@@ -143,6 +143,15 @@ test('the same checks as text: secret in a group, target, quiet hours, interval 
   assert.ok(!x.zap.sent.some((m) => m.text?.includes(key)));
 });
 
+test('in the owner\'s conversation, turning the secret filter off counts for text, never for voice', async () => {
+  writeJson(x.c.config, { filterOwnerSecrets: false });
+  const text = `the key is ${['AKIA', 'IOSFODNN7EXAMPLE'].join('')}`;
+  const [spoken, written] = [speak(text), x.request(text)];
+  await x.run(2);
+  assert.match(x.receipt(spoken).reason, /^secret/);
+  assert.deepEqual([x.receipt(written).state, x.zap.sent.map((m) => m.type)], ['sent', ['text']]);
+});
+
 test('refuses what is not Ogg/Opus, has no text or is too long, and deletes the copy', async () => {
   const ps = [speak('Hi.', {}, 'ID3 mp3 in disguise'), speak('Hi.', {}, 'OggS vorbis'), speak(' '), speak('a'.repeat(1001)), speak('a'.repeat(1000))];
   await x.run();

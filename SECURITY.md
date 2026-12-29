@@ -24,5 +24,5 @@ login leak to logs, receipts or output; the ElevenLabs key leave `voice.env` for
 On the phone of the second number, open WhatsApp > Linked devices and disconnect the device: the login stored on the computer stops counting. If it was
 your phone, run `npm run stop` until you recover the number.
 
-If you use voice replies, also delete the key in ElevenLabs, under Developers > API Keys: it is in `voice.env`, in the data folder. That is why it should have
-only Text to Speech and a monthly limit.
+If you use voice replies, also delete the key in ElevenLabs, under Developers > API Keys (menu names may change): it is in `voice.env`, in the data folder.
+That is why it should have only Text to Speech and a monthly limit.

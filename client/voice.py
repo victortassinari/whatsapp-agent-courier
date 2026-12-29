@@ -22,6 +22,8 @@ FORMAT = "opus_48000_64"
 DEFAULT_MODEL = "eleven_flash_v2_5"
 #: Characters per audio, after the cleanup. The same number is in `src/rules.mjs`.
 MAX_LENGTH = 1000
+#: People mentioned per audio. The same number is in `src/rules.mjs`.
+MAX_MENTIONS = 20
 #: Seconds without an answer. Short, because some CLIs drop a tool that takes more than a minute.
 TIMEOUT = 30
 MAX_BYTES = 10 * 1024 * 1024
