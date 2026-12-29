@@ -559,42 +559,54 @@ export class Service {
       }
     } finally { clearInterval(keepAlive); }
     // Outside the block above: a failure here cannot put back in the queue an audio that already went out.
-    if (signs) await this.#sign();
+    if (signs) await this.#sign(item.id);
   }
 
   /**
-   * Writes who sent the audio, right after it. If it does not go out, tries again until expiry, even after a restart. With a doubtful answer from
-   * the server, it does not repeat. A reply that quotes the audio is linked by its id; one that quotes the signature, by the tag.
+   * Writes who sent the audio: right after it (`id`) or, on each cycle, for the ones left without. If it does not go out, tries again until expiry,
+   * even after a restart. With a doubtful answer from the server, it does not repeat. A conversation that failed does not hold up the others. A
+   * reply that quotes the audio is linked by its id; one that quotes the signature, by the tag.
    */
-  async #sign() {
-    const { expireHours } = this.config;
-    const keyOf = (r) => `${r.id}/signature`;
-    const r = this.receipts.find((x) => x.signature === 'missing' && (['sending', 'sent'].includes(x.state) || x.reason === 'unconfirmed')
-      && this.now() >= (this.sendFailures.get(keyOf(x))?.until ?? 0) && this.now() - x.created < expireHours * 3_600_000);
-    if (!r) return;
-    const conv = this.conversations.find((x) => x.alias === r.to);
-    const target = conv ? this.#addressFor(conv) : null;
-    if (target === undefined) return;
-    let how = 'no_target'; // the conversation left contacts.json
-    if (target) {
+  async #sign(id = null) {
+    // 'expired' only has a signature to write if the courier crashed while the audio was leaving and came back after expiry.
+    const missing = this.receipts.filter((x) => x.signature === 'missing' && (!id || x.id === id)
+      && (['sending', 'sent', 'expired'].includes(x.state) || x.reason === 'unconfirmed'));
+    for (const r of missing) {
+      const key = `${r.id}/signature`;
+      const failures = this.sendFailures.get(key) ?? { times: 0, until: 0 };
+      if (this.now() - r.created >= this.config.expireHours * 3_600_000) { this.#closeSignature(r, 'expired'); continue; }
+      if (this.now() < failures.until) continue;
+      const conv = this.conversations.find((x) => x.alias === r.to);
+      const target = conv ? this.#addressFor(conv) : null;
+      if (target === undefined) continue;
+      if (!target) { this.#closeSignature(r, 'no_target'); continue; } // the conversation left contacts.json
+      const keepAlive = setInterval(() => { this.lastCycle = this.now(); }, 10_000);
+      let signal;
       try {
         const { text, numbers } = mentionPeople(buildSignature(r, this.#L()), conv.type === 'group' ? conv.participants : [], (n) => this.addresses.canonical(n));
-        const signal = await this.engine.sendText(target, text, this.engine.newId(), numbers.map(addressOf));
-        how = signal === 'refused' ? 'refused' : 'sent';
+        signal = await this.engine.sendText(target, text, this.engine.newId(), numbers.map(addressOf));
       } catch (e) {
-        const times = (this.sendFailures.get(keyOf(r))?.times ?? 0) + 1;
-        this.sendFailures.set(keyOf(r), { times, until: this.now() + Math.min(5000 * 4 ** (times - 1), 15 * 60_000) });
-        this.log('signature_failed', { code: errorCode(e), times });
-        return;
-      }
+        const times = failures.times + 1;
+        const code = errorCode(e);
+        this.sendFailures.set(key, { times, until: this.now() + Math.min(5000 * 4 ** (times - 1), 15 * 60_000) });
+        this.log('signature_failed', { code, times });
+        if (code === 'disconnected') return;
+        continue;
+      } finally { clearInterval(keepAlive); }
+      this.#closeSignature(r, signal === 'refused' ? 'refused' : 'sent');
+      const counter = counterOfDay(readJson(this.c.counter), new Date(this.now()));
+      writeJson(this.c.counter, { ...counter, sent: counter.sent + 1, lastSent: this.now() });
+      return; // one per cycle
     }
-    this.sendFailures.delete(keyOf(r));
+  }
+
+  /** Writes on the receipt how the signature ended. One that reached nobody also goes to the log. */
+  #closeSignature(r, how) {
+    this.sendFailures.delete(`${r.id}/signature`);
     // Look again: the confirmation of the audio may have replaced the receipt during the wait.
     const current = this.receipts.find((x) => x.id === r.id);
     if (current) this.#receipt(current, current.state, { reason: current.reason, updated: current.updated, signature: how });
-    if (!target) return;
-    const counter = counterOfDay(readJson(this.c.counter), new Date(this.now()));
-    writeJson(this.c.counter, { ...counter, sent: counter.sent + 1, lastSent: this.now() });
+    if (how !== 'sent') this.log('signature_lost', { id: r.id, reason: how });
   }
 
   /** The server answered about one of our messages, now or much later, even from another time the courier was running. */

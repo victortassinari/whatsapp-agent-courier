@@ -7,7 +7,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { getAudioDuration, prepareWAMessageMedia } from 'baileys';
 import { writeJson, readJson } from '../src/files.mjs';
 import { readConfig, repeatKey } from '../src/rules.mjs';
-import { ACCOUNT, OWNER, buildCourier, requestFile } from './helpers.mjs';
+import { ACCOUNT, OWNER, buildCourier, requestFile, writeContacts } from './helpers.mjs';
 import { lid, pn } from './fake-whatsapp.mjs';
 
 const ANA = '5511944444444';
@@ -105,6 +105,68 @@ test('a signature that did not go out goes later, even after a restart, without 
   await x.restart();
   await x.run(2);
   assert.deepEqual([x.receipt(p).signature, x.zap.sent.map((m) => m.type), x.zap.sent[1].text], ['sent', ['audio', 'text'], signature(p)]);
+});
+
+const noText = (which = () => true) => { x.zap.failSend = (when, { jid, c }) => { if (when === 'before' && c.text && which(jid)) throw new Error('network'); }; };
+
+test('crashed while the audio was leaving: the receipt says sending and the signature is missing; when it comes back, signs and does not repeat the audio', async () => {
+  x.zap.confirms = 'silent';
+  noText();
+  const p = speak('Hi.', { to: 'team' });
+  await x.run();
+  assert.deepEqual([x.receipt(p).state, x.receipt(p).signature], ['sending', 'missing']);
+  x.zap.failSend = null;
+  await x.restart();
+  await x.run(25);
+  assert.deepEqual([x.receipt(p).reason, x.receipt(p).signature, x.zap.sent.map((m) => m.type)], ['unconfirmed', 'sent', ['audio', 'text']]);
+  assert.equal(x.zap.sent[1].text, signature(p));
+});
+
+test('a signature refused by the server, or expired, goes to the log and is not tried again', async () => {
+  x.zap.failSend = (when, { c }) => { if (c.text) x.zap.confirms = 'refuse'; };
+  const refused = speak('One.', { to: 'team' });
+  await x.run(3);
+  assert.deepEqual([x.receipt(refused).state, x.receipt(refused).signature, x.zap.sent.map((m) => m.type)], ['sent', 'refused', ['audio', 'text']]);
+  x.zap.confirms = 'ok';
+  noText();
+  const expired = speak('Two.', { to: 'team' });
+  await x.run();
+  assert.equal(x.receipt(expired).signature, 'missing');
+  await x.run(1, 25 * 3_600_000);
+  assert.deepEqual([x.receipt(expired).state, x.receipt(expired).signature], ['sent', 'expired']);
+  x.zap.failSend = null;
+  await x.run(2);
+  assert.equal(x.zap.sent.length, 3);
+  assert.deepEqual(x.logs.filter((t) => t.startsWith('signature_lost')).map((t) => JSON.parse(t.slice(t.indexOf('{')))),
+    [{ id: refused.id, reason: 'refused' }, { id: expired.id, reason: 'expired' }]);
+});
+
+test('a signature that fails in one conversation does not hold up the others', async () => {
+  const G2 = '120363000000000002@g.us';
+  x.zap.groups.set(G2, { ...x.zap.groups.get(G1), id: G2 });
+  writeContacts(x.c, { conversations: { team: GROUP, other: { ...GROUP, id: G2 } } });
+  await x.run();
+  noText();
+  const [a, b] = [speak('A.', { to: 'team' }), speak('B.', { to: 'other' })];
+  await x.run(2);
+  assert.deepEqual([a, b].map((p) => x.receipt(p).signature), ['missing', 'missing']);
+  noText((jid) => jid === G1);
+  await x.run(1, 20 * 60_000); // both may be tried again, and the first group's comes first
+  assert.deepEqual([a, b].map((p) => x.receipt(p).signature), ['missing', 'sent']);
+});
+
+test('the heartbeat goes on while the signature waits for the server', async (t) => {
+  let beat;
+  x.zap.failSend = (when, { c }) => {
+    if (when !== 'before' || !c.text) return;
+    x.s.lastCycle = 0;
+    t.mock.timers.tick(10_000);
+    beat = x.s.lastCycle;
+  };
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  speak('Hi.', { to: 'team' });
+  await x.run();
+  assert.equal(beat, x.clock);
 });
 
 test('audio that did not go out leaves no loose signature; refused by the server, neither', async () => {
