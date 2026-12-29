@@ -1,0 +1,914 @@
+/** The courier itself: a single cycle, one step at a time, with state always saved to disk. The engine is what talks to WhatsApp. */
+import { proto } from 'baileys';
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { sendingKind, checkCopy, checkDigest, keepReceived, mimeOf } from './attachments.mjs';
+import { DAMAGED, writeJson, readWithStatus, readJson, readOrFail, cleanOld, listJson } from './files.mjs';
+import { DEFAULT_OWNER, numberDigest, readList, sameNumber } from './contacts.mjs';
+import { Addresses } from './addresses.mjs';
+import { translate } from './message.mjs';
+import { isGroup, addressOf, EngineError, numberOf } from './engine.mjs';
+import {
+  authorityOf, repeatKey, counterOfDay, localDay, inQuietHours, route, routeFromConversation, readConfig, mentionPeople, buildMessage, waitReason, replaceMentions,
+  validateRequest,
+} from './rules.mjs';
+import { findSecret } from './secrets.mjs';
+import { transcribe } from './transcription.mjs';
+import { localeFor } from './locales.mjs';
+
+/** After this, a message without confirmation leaves the queue with a receipt saying it is unknown whether it went out. */
+const CONFIRM_TIMEOUT = 10 * 60_000;
+/** A message that has not opened yet, or whose author has not been verified yet: wait this long before proceeding without it. */
+const OPEN_TIMEOUT = 2 * 60_000;
+/** An edit without proof of who made it waits for the version with proof to go ahead. */
+const UNPROVEN_DELAY = 5000;
+/** Failures while delivering the same message before giving up on it and notifying. */
+const MAX_FAILURES = 5;
+
+/** Agent-facing notes for messages the courier could not turn into a person's text. */
+const TEXTS = {
+  noText: '[message with no text the courier recognizes; see it on your phone]',
+  undecrypted: '[a message arrived that the courier could not open; see it on your phone]',
+  gone: '[a message was deleted before the courier read it]',
+  deleted: '[the person deleted a message that had already been delivered]',
+  failed: '[a message arrived that the courier could not deliver; see it on your phone]',
+};
+
+const isAudio = (a) => !!a.file && a.mime?.startsWith('audio/');
+const digest = (...parts) => createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
+const tagsOf = (text) => text.toLowerCase().match(/#[a-z2-9]{4}(?![a-z0-9])/g) ?? [];
+
+/** Short error name for the log and state. The error message does not go in: it may carry a number or text. */
+const errorCode = (e) => (e instanceof EngineError ? e.code : `error_${e?.output?.statusCode ?? e?.code ?? e?.name ?? 'unknown'}`);
+
+export class Service {
+  /**
+   * @param {{ c: object, engine: object, log: Function, notify: Function, say?: Function, now?: () => number }} o
+   * `say` writes to the owner's terminal (never the number or message text). `pair`: ask for the code to connect the second number.
+   * `saveTarget`: the owner asked to save the number from `contacts.json` as the only valid one. `onCode` receives the connection code, so the
+   * setup assistant can show it in another terminal.
+   */
+  constructor({ c, engine, log, notify, say = console.log, now = Date.now, pair = false, saveTarget = false, onCode = null }) {
+    Object.assign(this, { c, engine, log, notify, say, now, onCode, pairRequested: pair, targetRequested: saveTarget });
+    const before = readJson(c.state, {});
+    this.started = now();
+    this.lastCycle = now();
+    this.everConnected = before.everConnected === true;
+    // A drop that crosses a restart keeps the time it started.
+    this.connection = { status: 'disconnected', reason: 'opening', since: (before.connection?.status === 'disconnected' && before.connection.since) || now() };
+    this.pairing = readOrFail(c.pairing);
+    this.addresses = new Addresses({ dir: c.session, now });
+    this.seen = new Set(readOrFail(c.seen, []));
+    this.unsorted = []; // arrived and not yet known which conversation: memory only, because they may belong to none allowed
+    this.deliveryFailures = new Map(); // how many times each arrived message could not be delivered
+    this.sendFailures = new Map(); // per request: { times, until }
+    this.toReact = []; // delivered messages that have not received 👍 yet; memory only, one attempt each
+    this.delivering = null; // the delivery in progress, one at a time
+    this.transcribing = null; // the transcription in progress, one at a time
+    this.abort = new AbortController(); // stops the transcription when stopping
+    this.problem = null;
+    this.problemNotified = null;
+    this.outageNotified = false;
+    this.conversationErrors = '';
+    this.contacts = null; // the last good list; null: none so far
+    this.owner = DEFAULT_OWNER; // owner's alias, from contacts.json
+    this.conversations = [];
+    this.badList = null; // why the current file does not serve
+    this.unreadable = new Map(); // since when each queue request does not open
+    this.retry = { until: 0, failures: 0 };
+    this.lastCleanup = 0;
+    this.lastOrder = 0;
+    this.stopping = false;
+    this.exitCode = 0;
+    this.receipts = listJson(c.receipts).map((n) => readJson(path.join(c.receipts, n))).filter(Boolean);
+    this.#attempt('contacts', () => this.#readContacts());
+    engine.listen({
+      receive: (items) => this.#arrived(items.map(({ key, msg, update }) => ({ key, msg, update: !!update }))),
+      confirm: (id, signal) => this.#attempt('confirmation', () => this.#confirmed(id, signal)),
+      changed: () => this.wake?.(),
+      ignore: (jid) => !this.conversations.some((x) => x.id === jid),
+    });
+  }
+
+  /**
+   * Allowed numbers and conversations. A bad entry is left out, and the owner is warned in the terminal once. If the whole file cannot be used
+   * (vanished, saved halfway), the last good list applies: with an empty list, everything that arrived would be discarded.
+   */
+  #readContacts() {
+    const { reason = null, contacts, owner, conversations, errors } = readList(this.c.contacts);
+    if (reason !== this.badList) {
+      this.badList = reason;
+      this.log(reason ? 'contacts_list_bad' : 'contacts_list_ok', reason ? { reason, usingPrevious: !!this.contacts } : {});
+      // Busy goes away by itself. With no good list at all, the connection warns, since it does not open.
+      if (reason && reason !== 'contacts_busy' && this.contacts) {
+        const L = this.#L();
+        const phrase = L.service.badListPhrase(L.service.badList[reason]);
+        this.say(phrase);
+        Promise.resolve(this.notify(L.service.badListTitle, phrase)).catch(() => {});
+      }
+    }
+    if (reason) return;
+    this.contacts = contacts;
+    this.owner = owner;
+    this.conversations = conversations;
+    const list = JSON.stringify(errors);
+    if (list === this.conversationErrors) return;
+    this.conversationErrors = list;
+    for (const e of errors) {
+      this.log('conversation_invalid', e);
+      this.say(this.#L().service.conversationError(e.alias, e.reason));
+    }
+  }
+
+  get config() { return readConfig(readJson(this.c.config)); }
+
+  /** The texts of the configured language. */
+  #L() { return localeFor(this.config); }
+
+  get connected() { return this.engine.state.status === 'connected'; }
+
+  // ---------------------------------------------------------------- state
+
+  /** Saves the state with the heartbeat. If the cycle hung, the heartbeat stops, and clients notice. */
+  writeState() {
+    if (this.now() - this.lastCycle > 150_000) return;
+    const config = this.config;
+    const counter = counterOfDay(readJson(this.c.counter), new Date(this.now()));
+    try {
+      writeJson(this.c.state, {
+        pid: process.pid,
+        started: this.started,
+        heartbeat: this.now(),
+        connection: this.connection,
+        everConnected: this.everConnected,
+        paired: !!this.pairing,
+        queue: listJson(this.c.outbox).length,
+        sentToday: counter.sent,
+        dailyLimit: config.dailyLimit,
+        lastSent: counter.lastSent || null,
+        quietHours: config.quietHours,
+        quietNow: inQuietHours(config.quietHours, new Date(this.now())),
+        owner: this.owner,
+        conversations: this.conversations.map((x) => ({ alias: x.alias, type: x.type, project: x.project, ready: typeof this.#addressFor(x) === 'string' })),
+        problem: this.problem ?? this.badList,
+        contacts: this.badList ? (this.contacts ? 'using_previous_list' : 'no_list') : 'ok',
+      });
+    } catch (e) {
+      this.log('state_not_saved', { error: errorCode(e) });
+    }
+  }
+
+  async #changeConnection({ status, reason }) {
+    const before = this.connection;
+    if (before.status !== status || before.reason !== reason) {
+      this.connection = { status, reason, since: before.status === status ? before.since : this.now() };
+      this.log('connection', { status, reason });
+      if (status === 'connected') {
+        this.everConnected = true;
+        this.outageNotified = false;
+        this.say(this.#L().service.connected);
+      }
+      this.writeState();
+    }
+    if (status === 'connected' || this.outageNotified || this.pairRequested || this.stopping) return;
+    const tooLong = this.everConnected && this.now() - this.connection.since > 10 * 60_000;
+    const L = this.#L();
+    if (!L.service.outages[reason] && !tooLong) return;
+    this.outageNotified = true;
+    const phrase = L.service.outages[reason] ?? L.service.outageLong;
+    this.say(phrase);
+    this.log('outage_notice', { reason, shown: await this.notify(L.service.outageTitle, L.service.outageBody(phrase)) });
+  }
+
+  // ---------------------------------------------------------------- cycle
+
+  /** One step. Never throws: logs, waits and moves on. */
+  async cycle() {
+    this.lastCycle = this.now();
+    // A passing disk failure must not bring down the courier or stop the rest of the cycle.
+    if (this.#attempt('stop', () => this.#stopRequested())) { this.stopping = true; return; }
+    this.#attempt('contacts', () => this.#readContacts());
+    this.#attempt('queue', () => this.#receiveRequests());
+    this.#attempt('cleanup', () => this.#cleanup());
+    this.#attempt('transcription', () => this.#transcribeNext());
+    // Each part on its own: one failure does not hold up the others.
+    await this.#attemptAsync('connection', () => this.#connect());
+    this.#attempt('sort', () => this.#sort());
+    if (this.connected) await this.#attemptAsync('numbers', () => this.addresses.refresh(this.engine, this.#numbers()));
+    await this.#attemptAsync('delivery', () => this.#deliverSome());
+    await this.#attemptAsync('doctor', () => this.#doctorIfAsked());
+    await this.#attemptAsync('groups', () => this.#groupsIfAsked());
+    if (!this.connected) {
+      const opening = ['connecting', 'opening'].includes(this.connection.reason) && this.now() - this.started < 60_000;
+      this.#attempt('queue', () => this.#markWaiting(opening ? 'connecting' : ['no_login', 'no_contacts'].includes(this.connection.reason) ? this.connection.reason : 'disconnected'));
+      return;
+    }
+    await this.#attemptAsync('sending', () => this.#sendStep());
+    this.#reactNext();
+    this.writeState();
+  }
+
+  /** Runs and returns the result; on failure, logs only the code and returns undefined. */
+  #attempt(where, f) {
+    try { return f(); } catch (e) { this.log('passing_failure', { where, code: errorCode(e) }); return undefined; }
+  }
+
+  async #attemptAsync(where, f) {
+    try { return await f(); } catch (e) { this.log('passing_failure', { where, code: errorCode(e) }); return undefined; }
+  }
+
+  async #connect() {
+    if (!this.contacts) { await this.#changeConnection({ status: 'disconnected', reason: 'no_contacts' }); return; }
+    if (!this.engine.running && this.engine.state.reason !== 'no_login' && this.now() >= this.retry.until) {
+      try {
+        await this.engine.start(this.pairRequested ? { pair: { number: this.contacts.sendFrom, show: (code) => this.#showCode(code) } } : {});
+      } catch (e) {
+        // The login file did not open now (antivirus, backup): try again, without touching it.
+        const failures = Math.min(this.retry.failures + 1, 5);
+        this.retry = { failures, until: this.now() + 3000 * 3 ** (failures - 1) };
+        throw e;
+      }
+    }
+    this.engine.maintain();
+    const { state } = this.engine;
+    if (this.pairRequested && ['code_expired', 'code_refused'].includes(state.reason)) {
+      const L = this.#L();
+      this.say(state.reason === 'code_expired' ? L.service.codeExpired : L.service.codeMissing);
+      this.exitCode = 1;
+      this.stopping = true;
+    }
+    if (state.status === 'connected' && this.pairRequested) {
+      this.pairRequested = false;
+      fs.rmSync(this.c.code, { force: true }); // served its purpose
+    }
+    await this.#changeConnection({ status: state.status, reason: state.reason });
+  }
+
+  #showCode(code) {
+    const L = this.#L();
+    this.onCode?.(`${code.slice(0, 4)}-${code.slice(4)}`);
+    this.say(L.service.codeLabel(`${code.slice(0, 4)}-${code.slice(4)}`));
+    this.say(L.service.codePhone);
+  }
+
+  async #sendStep() {
+    if (this.targetRequested) this.#saveTarget();
+    if (!this.pairing) {
+      this.#markWaiting('no_target');
+      if (!this.targetSaid) this.say(this.#L().service.targetMissing);
+      this.targetSaid = true;
+      return;
+    }
+    if (await this.#targetHasChanged()) return;
+    await this.#sendNext();
+  }
+
+  #stopRequested() {
+    const file = path.join(this.c.commands, 'stop');
+    if (!fs.existsSync(file)) return false;
+    fs.rmSync(file, { force: true });
+    this.log('stop_requested');
+    return true;
+  }
+
+  #cleanup() {
+    if (this.now() - this.lastCleanup < 6 * 3_600_000) return;
+    this.lastCleanup = this.now();
+    const days = this.config.keepDays;
+    cleanOld(this.c, days, this.now());
+    // Temporary copies left without a request in the queue (the client crashed before asking).
+    for (const id of fs.readdirSync(this.c.attachments)) {
+      const dir = path.join(this.c.attachments, id);
+      try {
+        if (!fs.existsSync(path.join(this.c.outbox, `${id}.json`)) && this.now() - fs.statSync(dir).mtimeMs > 3_600_000) this.#deleteCopy(id);
+      } catch { /* vanished halfway: nothing to do */ }
+    }
+    this.receipts = this.receipts.filter((r) => this.now() - r.updated < days * 86_400_000);
+  }
+
+  /** `npm run doctor` leaves a request here; the answer goes to `diagnosis.json`, with aliases only. Sends nothing. */
+  async #doctorIfAsked() {
+    const file = path.join(this.c.commands, 'doctor');
+    if (!fs.existsSync(file)) return;
+    fs.rmSync(file, { force: true });
+    const { notifyTo, sendFrom } = this.contacts ?? {};
+    const statusOf = (n) => ({ undefined: 'not_checked', null: 'number_not_on_whatsapp' })[String(this.addresses.canonical(n))] ?? 'ok';
+    const conversations = [];
+    for (const x of this.conversations) {
+      if (x.type === 'person') { conversations.push({ alias: x.alias, status: statusOf(x.number), missing: [] }); continue; }
+      try {
+        const numbers = await this.engine.participants(x.id);
+        const missing = x.participants.filter((p) => !numbers.some((n) => this.addresses.matches(n, p.number) === true)).map((p) => p.alias);
+        conversations.push({ alias: x.alias, status: 'ok', missing });
+      } catch (e) { conversations.push({ alias: x.alias, status: errorCode(e), missing: [] }); }
+    }
+    writeJson(this.c.diagnosis, {
+      at: this.now(), connection: { status: this.engine.state.status, reason: this.engine.state.reason }, login: this.engine.paired,
+      rightAccount: this.connected && sendFrom ? sameNumber(this.engine.account, sendFrom) : null,
+      target: !notifyTo ? 'no_contacts' : !this.pairing ? 'no_target' : this.#targetReason() ?? statusOf(notifyTo),
+      conversations,
+    });
+  }
+
+  /** `npm run groups`: the list goes to a file that the command deletes when showing. If it vanished in the middle, the courier deletes it later. */
+  async #groupsIfAsked() {
+    const file = path.join(this.c.commands, 'groups');
+    if (fs.existsSync(this.c.groups) && this.now() - readJson(this.c.groups, {})?.at > 60_000) fs.rmSync(this.c.groups, { force: true });
+    if (!fs.existsSync(file) || !this.connected) return;
+    fs.rmSync(file, { force: true });
+    const groups = (await this.engine.groups()).map((g) => ({ ...g, alias: this.conversations.find((x) => x.id === g.id)?.alias ?? null }));
+    writeJson(this.c.groups, { at: this.now(), groups });
+  }
+
+  // ---------------------------------------------------------------- queue
+
+  #receipt(item, state, extra = {}) {
+    const before = this.receipts.find((r) => r.id === item.id);
+    const next = {
+      ...(before ?? {
+        id: item.id, tag: item.tag, type: item.type, agent: item.agent, project: item.project, ...(item.to ? { to: item.to } : {}),
+        key: repeatKey(item), times: 1, attempts: 0,
+      }),
+      reason: null, updated: this.now(), ...extra, state,
+    };
+    if (before) this.receipts[this.receipts.indexOf(before)] = next;
+    else this.receipts.push(next);
+    writeJson(path.join(this.c.receipts, `${item.id}.json`), next);
+    return next;
+  }
+
+  /** Deletes the temporary copy of a request. The id format guarantees the path does not leave `attachments/`. */
+  #deleteCopy(id) {
+    if (/^\d{13}-[0-9a-f]{8}$/.test(id)) fs.rmSync(path.join(this.c.attachments, id), { recursive: true, force: true });
+  }
+
+  #copyOf(item) { return path.join(this.c.attachments, item.id, item.file.name); }
+
+  /** End of a request: saves the receipt and only then deletes the text and the file copy. */
+  #finish(item, state, extra) {
+    this.#receipt(item, state, extra);
+    this.sendFailures.delete(item.id);
+    // If it cannot be deleted now, #receiveRequests finishes later: the receipt already says how it ended.
+    this.#attempt('delete_request', () => { fs.rmSync(path.join(this.c.outbox, `${item.id}.json`), { force: true }); this.#deleteCopy(item.id); });
+    this.log('request', { id: item.id, state, reason: extra?.reason ?? '' });
+  }
+
+  /** Valid requests in the queue: urgent first, then in order of arrival. */
+  #pending() {
+    const config = this.config;
+    const items = [];
+    for (const name of listJson(this.c.outbox)) {
+      const read = readWithStatus(path.join(this.c.outbox, name));
+      if (read.missing) continue;
+      if (!('data' in read)) {
+        // Busy is temporary. Damaged may be too: only refuse if it stays that way for 10 seconds.
+        if (!this.unreadable.has(name)) this.unreadable.set(name, this.now());
+        if (read.busy || this.now() - this.unreadable.get(name) < 10_000) continue;
+      }
+      this.unreadable.delete(name);
+      const { item, error } = validateRequest(read.data, name, config, this.owner);
+      if (item) items.push(item);
+      else this.#attempt('refuse_request', () => {
+        // A name outside the pattern does not become a receipt path: it just leaves the queue.
+        const id = name.slice(0, -5);
+        if (/^\d{13}-[0-9a-f]{8}$/.test(id)) {
+          writeJson(path.join(this.c.receipts, name), { id, state: 'refused', reason: error, updated: this.now() });
+        }
+        fs.rmSync(path.join(this.c.outbox, name), { force: true });
+        this.#deleteCopy(id);
+        this.log('request_refused', { reason: error });
+      });
+    }
+    return items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id.localeCompare(b.id));
+  }
+
+  /** Gives receipts to new requests: refuses secrets, merges repeats, discards expired ones. */
+  #receiveRequests() {
+    // Each request on its own: one failure does not hold up the others, and it is tried again on the next cycle.
+    for (const item of this.#pending()) this.#attempt('receive_request', () => this.#receiveRequest(item, this.config));
+  }
+
+  #receiveRequest(item, config) {
+    const receipt = this.receipts.find((r) => r.id === item.id);
+    if (receipt && ['sent', 'merged', 'refused', 'failed', 'expired'].includes(receipt.state)) {
+      // Crashed between saving the receipt and deleting the request. Save again: the failure may have been in the receipt itself.
+      writeJson(path.join(this.c.receipts, `${item.id}.json`), receipt);
+      fs.rmSync(path.join(this.c.outbox, `${item.id}.json`), { force: true });
+      this.#deleteCopy(item.id);
+      return;
+    }
+    if (this.now() - item.created > config.expireHours * 3_600_000) {
+      this.#finish(item, 'expired', { reason: 'expired' });
+      return;
+    }
+    if (receipt) return;
+    const noFilter = !item.to && !config.filterOwnerSecrets;
+    const secret = findSecret(`${item.agent} ${item.project}\n${item.text}`, { noFilter });
+    if (secret) {
+      this.#finish(item, 'refused', { reason: `secret: ${secret}` });
+      return;
+    }
+    const refusal = item.file && checkCopy(this.#copyOf(item), item.file, config.files, { noFilter });
+    if (refusal) {
+      this.#finish(item, 'refused', { reason: refusal });
+      return;
+    }
+    const key = repeatKey(item);
+    const same = this.receipts.findLast((r) => r.key === key && ['queued', 'sending', 'sent'].includes(r.state)
+      && !r.answered && this.now() - r.created < config.repeatMinutes * 60_000);
+    if (same) {
+      this.#receipt(same, same.state, { times: same.times + 1, reason: same.reason, updated: same.updated });
+      this.#finish(item, 'merged', { mergedInto: same.id, created: item.created });
+      return;
+    }
+    this.#receipt(item, 'queued', { created: item.created });
+  }
+
+  /** Explains in the receipts why the queue is stopped. */
+  #markWaiting(reason) {
+    for (const r of this.receipts) {
+      if (['queued', 'sending'].includes(r.state) && r.reason !== reason) this.#receipt(r, r.state, { reason });
+    }
+  }
+
+  // ---------------------------------------------------------------- sending
+
+  /** All numbers in contacts.json that the server needs to check. */
+  #numbers() {
+    const { notifyTo } = this.contacts;
+    return [...new Set([notifyTo, ...this.conversations.flatMap((x) => (x.type === 'person' ? [x.number] : x.participants.map((p) => p.number)))].filter(Boolean))];
+  }
+
+  #needsChecking() { return this.#numbers().some((n) => this.addresses.canonical(n) === undefined); }
+
+  /** Address of a conversation (null: the owner's). Returns null if the number is not on WhatsApp, undefined if it is not known yet. */
+  #addressFor(conv) {
+    if (conv?.type === 'group') return conv.id;
+    const canon = this.addresses.canonical(conv ? conv.number : this.contacts.notifyTo);
+    return canon ? addressOf(canon) : canon;
+  }
+
+  async #sendNext() {
+    const nowDate = new Date(this.now());
+    const config = this.config;
+    const counter = counterOfDay(readOrFail(this.c.counter), nowDate);
+    const failuresOf = (item) => this.sendFailures.get(item.id) ?? { times: 0, until: 0 };
+    // Whoever failed goes to the end: a refused file does not hold up the other notices.
+    for (const item of this.#pending().sort((a, b) => failuresOf(a).times - failuresOf(b).times)) {
+      const receipt = this.receipts.find((r) => r.id === item.id);
+      if (receipt?.state === 'sending') {
+        // Already delivered to WhatsApp, and no answer came: repeating could duplicate it. Wait, and in the end say it is unknown.
+        const timeout = CONFIRM_TIMEOUT + (item.file?.size ?? 0) / 100;
+        if (this.now() - (receipt.triedAt ?? receipt.created ?? 0) > timeout) this.#finish(item, 'failed', { reason: 'unconfirmed' });
+        else if (receipt.reason !== 'waiting_for_whatsapp') this.#receipt(item, 'sending', { reason: 'waiting_for_whatsapp' });
+        continue;
+      }
+      // No receipt, just arrived: it goes through the check first. With a final receipt, only deletion is left: never send again.
+      if (receipt?.state !== 'queued') continue;
+      const conv = item.to ? this.conversations.find((x) => x.alias === item.to) : null;
+      if (item.to && !conv) { this.#finish(item, 'refused', { reason: 'unknown_recipient' }); continue; }
+      const target = this.#addressFor(conv);
+      const wait = target === undefined ? 'connecting' : target === null ? 'number_not_on_whatsapp'
+        : this.now() < failuresOf(item).until ? receipt.reason : waitReason(item, { config, counter, now: nowDate });
+      if (wait) {
+        if (receipt.reason !== wait) this.#receipt(item, 'queued', { reason: wait });
+        continue;
+      }
+      await this.#send(item, receipt, counter, conv, target);
+      return; // one send per cycle
+    }
+  }
+
+  async #send(item, receipt, counter, conv, target) {
+    // Again now: the copy may have changed while waiting in the queue.
+    const changed = item.file && await checkDigest(this.#copyOf(item), item.file);
+    if (changed) { this.#finish(item, 'refused', { reason: changed }); return; }
+    // Count before sending: if it crashes halfway, the limit errs toward fewer messages, never more. The id too, to recognize the confirmation.
+    writeJson(this.c.counter, { ...counter, sent: counter.sent + 1, lastSent: this.now(), lastBatch: item.batch ?? null });
+    const messageId = this.engine.newId();
+    this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId });
+    const inGroup = conv?.type === 'group';
+    const { text, numbers } = mentionPeople(buildMessage(item, receipt.times, inGroup, this.#L()), inGroup ? conv.participants : [], (n) => this.addresses.canonical(n));
+    const mentions = numbers.map(addressOf);
+    const keepAlive = setInterval(() => { this.lastCycle = this.now(); }, 10_000);
+    try {
+      const { name, asDocument } = item.file ?? {};
+      const signal = item.file
+        ? await this.engine.sendFile(target, { path: this.#copyOf(item), kind: sendingKind(name, asDocument), name, mime: mimeOf(name), caption: text, mentions }, messageId)
+        : await this.engine.sendText(target, text, messageId, mentions);
+      this.problem = null;
+      this.#confirmed(messageId, signal);
+    } catch (e) {
+      // The engine guarantees nothing left: it does not use an attempt or the daily limit, and retries later and later until expiry.
+      const code = errorCode(e);
+      const times = (this.sendFailures.get(item.id)?.times ?? 0) + 1;
+      this.sendFailures.set(item.id, { times, until: code === 'disconnected' ? 0 : this.now() + Math.min(15_000 * 4 ** (times - 1), 15 * 60_000) });
+      this.#receipt(item, 'queued', { reason: ['disconnected', 'group_no_access'].includes(code) ? code : 'send_problem', attempts: receipt.attempts, messageId: null });
+      writeJson(this.c.counter, counter);
+      this.log('send_failed', { code, times });
+      if (code === 'disconnected') return;
+      this.problem = code;
+      if (times === 3) {
+        const L = this.#L();
+        await this.notify(L.service.sendFailingTitle, code === 'group_no_access' ? L.service.sendFailingGroup(conv.alias) : L.service.sendFailingOther(code));
+      }
+    } finally { clearInterval(keepAlive); }
+  }
+
+  /** The server answered about one of our messages, now or much later, even from another time the courier was running. */
+  #confirmed(messageId, signal) {
+    const r = this.receipts.find((x) => x.messageId === messageId);
+    if (!r || signal === 'uncertain') return;
+    if (r.state === 'sending') this.#finish(r, signal === 'confirmed' ? 'sent' : 'failed', signal === 'confirmed' ? { confirmation: 'confirmed' } : { reason: 'refused_by_whatsapp' });
+    // It had left the queue without certainty, and certainty arrived.
+    else if (r.state === 'failed' && r.reason === 'unconfirmed' && signal === 'confirmed') this.#receipt(r, 'sent', { confirmation: 'confirmed' });
+  }
+
+  // ---------------------------------------------------------------- what arrives
+
+  /** Called by the engine the moment a message arrives: waits for nothing, so the message goes to disk right away. */
+  #arrived(items) {
+    for (const x of items) this.unsorted.push({ ...x, arrived: this.now() });
+    this.#attempt('sort', () => this.#sort());
+    this.wake?.();
+  }
+
+  /**
+   * Saves to disk what belongs to an allowed conversation and forgets the rest, without writing down or logging what it said. What cannot be known yet (the
+   * number did not come, or the server has not answered about the ninth digit) stays in memory.
+   */
+  #sort() {
+    const kept = [];
+    for (const x of this.unsorted) {
+      const conversation = this.#conversationOf(x);
+      if (conversation === null) continue;
+      try {
+        if (conversation) { this.#saveIncoming(x, conversation); continue; }
+      } catch (e) { this.log('passing_failure', { where: 'save_incoming', code: errorCode(e) }); }
+      kept.push(x);
+    }
+    this.unsorted = kept.slice(-500);
+  }
+
+  /** Conversation alias; null if it belongs to none; undefined if it is not known yet. */
+  #conversationOf(x) {
+    const { remoteJid, remoteJidAlt } = x.key;
+    if (isGroup(remoteJid)) return this.conversations.find((c) => c.id === remoteJid)?.alias ?? null;
+    const number = numberOf(remoteJid) ?? numberOf(remoteJidAlt) ?? x.number;
+    if (number === null) return null;
+    if (number === undefined) {
+      if (x.lookingUp) return undefined;
+      x.lookingUp = true;
+      this.engine.authorNumber(x.key).then((n) => {
+        // The internal codes of the registered numbers have not come from the server yet: look again on the next cycle.
+        if (n === null && this.#needsChecking()) { x.lookingUp = false; return; }
+        x.number = n;
+        if (n === null) this.log('conversation_no_number');
+        this.#attempt('sort', () => this.#sort());
+        this.wake?.();
+      }, () => { x.lookingUp = false; });
+      return undefined;
+    }
+    // Without a saved target, the owner's conversation does not exist for the courier yet.
+    const people = [...(this.pairing ? [{ alias: this.owner, number: this.contacts.notifyTo }] : []), ...this.conversations.filter((c) => c.type === 'person')];
+    let doubt = false;
+    for (const p of people) {
+      const e = this.addresses.matches(number, p.number);
+      if (e) return p.alias;
+      doubt ||= e === null;
+    }
+    return doubt ? undefined : null;
+  }
+
+  /** What distinguishes a message from any other: the conversation, who sent it and the id. The id alone is not enough: in a group, someone else may repeat it. */
+  #keyOf(conversation, key, id = key.id) { return digest(conversation, key.participant ?? '', id); }
+
+  #saveIncoming({ key, msg, update = false, arrived }, conversation) {
+    const m = translate(msg, this.engine.me);
+    const unproven = update || !!m?.tampered;
+    const id = update ? digest(this.#keyOf(conversation, key), 'update', m?.text ?? '') : this.#keyOf(conversation, key);
+    // Repeated by the server after a drop, or the same one already reported as "did not open".
+    if (this.seen.has(id) || (m?.type === 'undecrypted' && this.seen.has(`${id}c`))) return;
+    const same = listJson(this.c.incoming).find((n) => n.endsWith(`-${id}.json`));
+    if (same && (m?.type === 'undecrypted' || !readJson(path.join(this.c.incoming, same))?.undecrypted)) return;
+    if (m?.type === 'deleted') {
+      // Deleted before delivery: no agent sees it. The sender's address goes into the key, so nobody deletes someone else's message.
+      const target = this.#keyOf(conversation, key, m.target);
+      const waiting = listJson(this.c.incoming).find((n) => n.endsWith(`-${target}.json`));
+      if (waiting) { this.#done(waiting, target, id); return; }
+    }
+    // The name sets the order: messages from the same millisecond must not get mixed up.
+    this.lastOrder = Math.max(arrived, this.lastOrder + 1);
+    writeJson(path.join(this.c.incoming, same ?? `${this.lastOrder}-${id}.json`), {
+      conversation, arrived, update, undecrypted: m?.type === 'undecrypted', after: unproven ? arrived + UNPROVEN_DELAY : 0,
+      key: { remoteJid: key.remoteJid, remoteJidAlt: key.remoteJidAlt, participant: key.participant, participantAlt: key.participantAlt, id: key.id, fromMe: false },
+      msg: Buffer.from(proto.WebMessageInfo.encode(proto.WebMessageInfo.fromObject(msg)).finish()).toString('base64'),
+    });
+  }
+
+  /** A large video can take minutes to download: after 5 seconds the cycle moves on, and notices go out meanwhile. */
+  async #deliverSome() {
+    // Without a saved target the owner has not confirmed their own number yet: everything waits on disk.
+    if (!this.engine.running || !this.pairing || this.#targetReason()) return;
+    this.delivering ??= this.#deliverIncoming()
+      .catch((e) => this.log('passing_failure', { where: 'delivery', code: errorCode(e) }))
+      .finally(() => { this.delivering = null; });
+    let t;
+    await Promise.race([this.delivering, new Promise((r) => { t = setTimeout(r, 5000); })]);
+    clearTimeout(t);
+  }
+
+  async #deliverIncoming() {
+    const stopped = new Set(); // conversations where a message could not be delivered yet: the following ones wait, so the order is not swapped
+    for (const name of listJson(this.c.incoming)) {
+      if (this.stopping) return;
+      const read = readWithStatus(path.join(this.c.incoming, name));
+      if (read.damaged) { this.log('incoming_damaged'); fs.renameSync(path.join(this.c.incoming, name), path.join(this.c.incoming, `${name}${DAMAGED}`)); }
+      if (!('data' in read)) continue;
+      const x = read.data;
+      if (this.now() < x.after || stopped.has(x.conversation)) continue;
+      try {
+        if (!await this.#deliver(name, x)) stopped.add(x.conversation);
+        else this.deliveryFailures.delete(name);
+      } catch (e) {
+        const times = (this.deliveryFailures.get(name) ?? 0) + 1;
+        this.deliveryFailures.set(name, times);
+        this.log('delivery_failed', { code: errorCode(e), times });
+        // A strange message must not silence the conversation forever.
+        if (times >= MAX_FAILURES) this.#attempt('delivery', () => { this.#writeReply(name, x, { notice: TEXTS.failed }); this.#done(name); });
+        else stopped.add(x.conversation);
+      }
+    }
+  }
+
+  /** Marks as seen and only then removes from disk. */
+  #done(name, ...others) {
+    const id = name.slice(0, -5).split('-')[1];
+    for (const v of others.length ? others : [id]) this.seen.add(v);
+    this.seen = new Set([...this.seen].slice(-3000));
+    writeJson(this.c.seen, [...this.seen]);
+    fs.rmSync(path.join(this.c.incoming, name), { force: true });
+    return true;
+  }
+
+  /** Delivers a message. Returns false if it, and the following ones in the same conversation, need to wait. */
+  async #deliver(name, x) {
+    const id = name.slice(0, -5).split('-')[1];
+    const inGroup = isGroup(x.key.remoteJid);
+    const conv = x.conversation === this.owner ? null : this.conversations.find((c) => c.alias === x.conversation) ?? null;
+    // The owner's alias changed while it waited on disk: it may still be theirs, and only the number below says whether it is.
+    const maybeOwner = !conv && !inGroup && x.conversation !== this.owner;
+    const fromOwner = x.conversation === this.owner || maybeOwner;
+    // Already delivered, or the conversation left contacts.json while it waited.
+    if (this.seen.has(id) || (!fromOwner && !conv) || inGroup !== (conv?.type === 'group') || (inGroup && conv.id !== x.key.remoteJid)) return this.#done(name);
+    const msg = proto.WebMessageInfo.decode(Buffer.from(x.msg, 'base64'));
+    const m = translate(msg, this.engine.me);
+    if (!m) return this.#done(name);
+    const age = this.now() - x.arrived;
+    if (maybeOwner && ['undecrypted', 'gone'].includes(m.type)) return this.#done(name); // no way to prove it is theirs
+    if (m.type === 'undecrypted') {
+      // It usually opens on the second attempt, which the package requests on its own. It does not hold up the others.
+      if (age < OPEN_TIMEOUT) return true;
+      // With another id: if it ever opens, the real one is still delivered.
+      this.#writeReply(name, x, { notice: TEXTS.undecrypted, conv, id: digest(id, 'undecrypted') });
+      return this.#done(name, `${id}c`);
+    }
+    if (m.type === 'gone') { this.#writeReply(name, x, { notice: TEXTS.gone, conv }); return this.#done(name); }
+
+    // Who spoke: only by the number the server gives, in full. The profile name is not looked at.
+    const number = await this.engine.authorNumber(x.key);
+    const people = fromOwner ? [{ alias: this.owner, role: 'owner', permission: 'execute', number: this.contacts.notifyTo }]
+      : conv.type === 'person' ? [{ ...conv.participants[0], number: conv.number }] : conv.participants;
+    const who = people.find((p) => this.addresses.matches(number, p.number)) ?? null;
+    if (!who) {
+      const doubt = number ? people.some((p) => this.addresses.matches(number, p.number) === null) : this.#needsChecking();
+      if (doubt && (!this.connected || age < OPEN_TIMEOUT)) return false;
+      if ((number || maybeOwner) && !inGroup) return this.#done(name); // the number left contacts.json
+      this.log('author_unproven', { conversation: x.conversation, reason: number ? 'not_listed' : 'no_number' });
+    }
+
+    if (m.type === 'deleted') {
+      if (this.seen.has(this.#keyOf(x.conversation, x.key, m.target))) this.#writeReply(name, x, { notice: TEXTS.deleted, conv, who });
+      return this.#done(name);
+    }
+    // The same edit can come through two paths. The one proving who edited goes ahead, and the other is discarded. The one with proof is never
+    // discarded: the person may have gone back to the earlier text.
+    const edited = m.replaced;
+    const editId = edited ? `${digest(x.conversation, x.key.participant ?? '', m.target ?? x.key.id, m.text)}e` : null;
+    if (m.tampered && this.seen.has(editId)) return this.#done(name);
+
+    m.text = await replaceMentions(m.text, m.mentions, (jid, digits) => this.#mentionAlias(x.key.remoteJid, jid, digits, people));
+    const attachments = m.media ? await this.#download(name, x, msg, m.media) : [];
+    if (!attachments) return false;
+    if (!fs.existsSync(path.join(this.c.incoming, name))) return true; // deleted during download
+    this.#writeReply(name, x, { m, conv, who, attachments, edited, uncertain: m.tampered });
+    this.#done(name, id, ...(editId ? [editId] : []));
+    // Seen is for what arrived whole: if a file was missing, the person must not think everything is here.
+    if (this.config.react && !x.update && !attachments.some((a) => a.error)) this.toReact.push(x.key);
+    return true;
+  }
+
+  /** Alias of whoever was mentioned: from the conversation, `courier` for our account, or null. `jid` is null for what was written by hand. */
+  async #mentionAlias(conversation, jid, digits, people) {
+    const { me } = this.engine;
+    if (jid ? me.includes(jid) : me.some((j) => j.split('@')[0] === digits)) return 'courier';
+    let number = digits;
+    if (jid) try { number = await this.engine.authorNumber(isGroup(conversation) ? { remoteJid: conversation, participant: jid } : { remoteJid: jid }); } catch { return null; }
+    return number ? people.find((p) => this.addresses.matches(number, p.number) === true)?.alias ?? null : null;
+  }
+
+  /** Saves the message for the agents. With `notice`, the courier is reporting something, and nobody said anything. */
+  #writeReply(name, x, { m = null, notice = null, conv = this.conversations.find((c) => c.alias === x.conversation) ?? null, who = null, attachments = [], edited = false, uncertain = false, id = name.slice(0, -5).split('-')[1] }) {
+    // It crashed after saving the reply and before marking as seen: do not save again.
+    if ([...listJson(this.c.replies), ...listJson(this.c.transcribe)].some((n) => n.endsWith(`-${id}.json`))) return;
+    const listeners = listJson(this.c.listeners).map((n) => readJson(path.join(this.c.listeners, n))).filter((o) => o?.agent);
+    const quoted = m?.quoted && this.receipts.find((r) => r.messageId && r.messageId === m.quoted.id);
+    const mentioned = !!m?.mentionsMe && conv?.type === 'group';
+    const line = {
+      // After the mention comes the agent's name, if any: "@courier codex: stop".
+      text: mentioned ? m.text.replace(/^\s*@\S+\s*/, '') : m?.text ?? '',
+      tags: [...new Set([...tagsOf(m?.text ?? ''), ...(quoted ? [quoted.tag] : tagsOf(m?.quoted?.text ?? ''))])],
+    };
+    const authority = m ? authorityOf({ forwarded: m.forwarded, uncertain }, who) : null;
+    const unlinked = { inReplyTo: null, to: conv ? routeFromConversation(line, conv, false, [], []).to : 'inbox' };
+    const { inReplyTo, to } = !m ? unlinked : conv ? routeFromConversation(line, conv, !!authority, this.receipts, listeners, this.now())
+      : route(line, this.receipts.filter((r) => !r.to), listeners, this.now());
+    this.lastReply = Math.max(this.now(), (this.lastReply ?? 0) + 1);
+    const next = `${this.lastReply}-${id}`;
+    // Audio waits for transcription outside the queue: text that comes later is delivered ahead of it.
+    const wait = attachments.some(isAudio) && this.config.transcription;
+    if (!wait) for (const a of attachments.filter(isAudio)) a.noTranscript = 'no transcription command configured';
+    writeJson(path.join(wait ? this.c.transcribe : this.c.replies, `${next}.json`), {
+      id: next, received: this.now(), inReplyTo, tag: this.receipts.find((r) => r.id === inReplyTo)?.tag ?? null, to,
+      text: notice ?? (m.text || (attachments.length ? '' : TEXTS.noText)),
+      attachments,
+      conversation: conv ? x.conversation : this.owner,
+      ...(conv ? { project: conv.project, conversationType: conv.type } : {}),
+      from: who?.alias ?? 'unknown', role: who?.role ?? null, permission: who?.permission ?? null, authority,
+      ...(m?.writtenAt ? { written: m.writtenAt } : {}),
+      ...(notice ? { courierNote: true } : {}),
+      ...(m?.forwarded ? { forwarded: true } : {}),
+      ...(edited ? { edited: true } : {}),
+      ...(uncertain ? { uncertain: true } : {}),
+      ...(mentioned ? { mentioned: true } : {}),
+    });
+    const receipt = inReplyTo && this.receipts.find((r) => r.id === inReplyTo);
+    if (receipt && !receipt.answered) this.#receipt(receipt, receipt.state, { answered: this.now(), reason: receipt.reason });
+    this.log('reply', { linked: !!inReplyTo });
+  }
+
+  /** Downloads the file of a message. Returns the list for the reply, or null to try again later (up to 3 times). */
+  async #download(name, x, msg, { content, name: suggested, size }) {
+    const limit = this.config.files.receivedMB;
+    const big = { error: 'larger than the configured limit; see it on your phone', ...(size ? { size } : {}) };
+    if (size > limit) { this.log('attachment_refused', { bytes: size }); return [big]; }
+    if (!this.connected) return null;
+    const temporary = path.join(this.c.incoming, `${name}.part.tmp`);
+    try {
+      await this.engine.download({ key: x.key, msg }, content, temporary, limit);
+      const a = keepReceived(temporary, suggested, { received: this.c.received, day: localDay(new Date(this.now())) });
+      this.log('attachment_received', { type: a.type, bytes: a.size }); // no file name
+      this.deliveryFailures.delete(`${name}.attachment`);
+      return [a];
+    } catch (e) {
+      if (e.code === 'too_large') return [big];
+      if (!this.connected || this.stopping) return null;
+      const times = (this.deliveryFailures.get(`${name}.attachment`) ?? 0) + 1;
+      this.deliveryFailures.set(`${name}.attachment`, times);
+      this.log('attachment_not_downloaded', { code: errorCode(e), times });
+      if (times < 3) return null;
+      this.deliveryFailures.delete(`${name}.attachment`);
+      return [{ error: 'could not download it; see it on your phone' }];
+    } finally { fs.rmSync(temporary, { force: true }); }
+  }
+
+  /** 👍 on an already delivered message, one at a time, after sending and without the cycle waiting for it. Failure only goes to the log. */
+  #reactNext() {
+    if (this.reacting || !this.toReact.length) return;
+    const key = this.toReact.shift();
+    if (!this.config.react) return;
+    this.reacting = this.engine.react(key)
+      .then(() => this.log('reacted'), (e) => this.log('reaction_failed', { code: errorCode(e) }))
+      .finally(() => { this.reacting = null; });
+  }
+
+  /**
+   * Transcribes the oldest audio waiting, without holding up the cycle, and delivers the message. The wait stays on disk: if the courier crashes
+   * halfway, it starts over on startup. If it failed or timed out, the audio is delivered without text and saying so.
+   */
+  #transcribeNext() {
+    if (this.transcribing || this.stopping) return;
+    const [name] = listJson(this.c.transcribe);
+    if (!name) return;
+    this.transcribing = this.#transcribe(name)
+      .catch((e) => this.log('passing_failure', { where: 'transcription', code: errorCode(e) }))
+      .finally(() => { this.transcribing = null; });
+  }
+
+  async #transcribe(name) {
+    const wait = path.join(this.c.transcribe, name);
+    const delivered = path.join(this.c.replies, name);
+    const message = readOrFail(wait);
+    // It crashed after delivering and before removing from the wait.
+    if (!message || fs.existsSync(delivered)) { fs.rmSync(wait, { force: true }); return; }
+    for (const a of message.attachments.filter(isAudio)) {
+      const { transcription } = this.config;
+      const r = transcription ? await transcribe(transcription, path.join(this.c.received, ...a.file.split('/')), this.abort.signal)
+        : { error: 'no transcription command configured' };
+      if (this.stopping) return; // shut down halfway: it stays in the wait
+      if (r.text) a.transcript = r.text; else a.noTranscript = r.error;
+      this.log('transcription', { ok: !!r.text });
+    }
+    // The time is that of delivery: the reader discards old messages, and this one may have waited for the computer to turn on.
+    writeJson(delivered, { ...message, received: this.now() });
+    fs.rmSync(wait, { force: true });
+  }
+
+  // ---------------------------------------------------------------- target
+
+  /** Why nothing can go out or be read now: the saved target is no longer the one in `contacts.json`, or the connected account is another. */
+  #targetReason() {
+    if (!this.pairing) return null;
+    const { notifyTo, sendFrom } = this.contacts;
+    const { salt, target } = this.pairing;
+    if (!notifyTo || !target || numberDigest(salt, notifyTo) !== target) return 'target_changed';
+    return sendFrom && this.engine.account && !sameNumber(this.engine.account, sendFrom) ? 'wrong_account' : null;
+  }
+
+  async #targetHasChanged() {
+    const reason = this.#targetReason();
+    if (!reason) {
+      if (['target_changed', 'wrong_account'].includes(this.problem)) { this.problem = null; this.problemNotified = null; }
+      return false;
+    }
+    this.problem = reason;
+    this.#markWaiting(reason);
+    if (this.problemNotified !== reason) {
+      this.problemNotified = reason;
+      this.log('problem', { code: reason });
+      const L = this.#L();
+      await this.notify(L.service.targetChangedTitle, reason === 'wrong_account' ? L.service.wrongAccountBody : L.service.targetChangedBody);
+    }
+    return true;
+  }
+
+  /** The owner confirmed the number in `contacts.json`. The server must say it is on WhatsApp; nothing is sent. */
+  #saveTarget() {
+    const { notifyTo, sendFrom } = this.contacts;
+    const canon = notifyTo && this.addresses.canonical(notifyTo);
+    if (canon === undefined) return; // the server has not answered yet
+    this.targetRequested = false;
+    const refusal = !notifyTo ? 'no_number'
+      : !canon ? 'number_not_on_whatsapp'
+        : sendFrom && !sameNumber(this.engine.account, sendFrom) ? 'wrong_account' : null;
+    if (refusal) {
+      const L = this.#L();
+      this.targetSaid = true;
+      this.problem = refusal;
+      this.log('target_not_saved', { code: refusal });
+      this.say(L.service.targetNotSaved(L.service.targetRefusals[refusal]));
+      return;
+    }
+    const salt = randomBytes(16).toString('hex');
+    const next = { salt, target: numberDigest(salt, notifyTo), created: this.now() };
+    writeJson(this.c.pairing, next);
+    this.pairing = next;
+    this.problem = null;
+    this.log('target_saved');
+    this.say(this.#L().service.targetSaved);
+  }
+
+  // ---------------------------------------------------------------- life
+
+  /** Runs until someone asks it to stop; always closes the connection and the login cleanly at the end. */
+  async run({ step = 1500 } = {}) {
+    this.writeState();
+    const beat = setInterval(() => this.writeState(), 3000);
+    try {
+      while (!this.stopping) {
+        await this.cycle();
+        if (!this.stopping) await new Promise((r) => { const t = setTimeout(r, step); this.wake = () => { clearTimeout(t); r(); }; });
+      }
+    } finally {
+      clearInterval(beat);
+      const clean = await (this.closing ?? this.engine.stop());
+      await this.delivering;
+      this.log('stopped', { clean });
+      await this.#changeConnection({ status: 'disconnected', reason: 'courier_stopped' }).catch(() => {});
+      this.writeState();
+      // Heartbeat zeroed: the client knows right away that nobody is here anymore.
+      writeJson(this.c.state, { ...readJson(this.c.state, {}), heartbeat: 0 });
+    }
+    return this.exitCode;
+  }
+
+  /** Stops right away. When the terminal closes, Windows gives a few seconds, so the connection closes immediately, without waiting for the cycle. */
+  stop() {
+    if (this.stopping) return;
+    this.stopping = true;
+    this.abort.abort();
+    this.closing = this.engine.stop();
+    this.wake?.();
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "send_from": "+5511933333333",
+  "notify_to": "+5511900000000",
+  "owner_alias": "rita",
+  "conversations": {
+    "team": {
+      "type": "group",
+      "name": "Shop team",
+      "id": "120363000000000001@g.us",
+      "project": "my-shop",
+      "participants": [
+        { "alias": "rita", "number": "+5511900000000", "role": "owner" },
+        { "alias": "ana", "number": "+5511944444444", "permission": "read" },
+        { "alias": "beto", "number": "+5511955555555", "permission": "execute" }
+      ]
+    },
+    "bia": {
+      "type": "person",
+      "number": "+5511911111111",
+      "project": "my-shop",
+      "permission": "read"
+    }
+  }
+}

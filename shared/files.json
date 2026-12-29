@@ -1,0 +1,32 @@
+{
+  "_readme": "File rules used by the client (Python) and by the courier (Node). Case-insensitive expressions, only with syntax valid in both languages.",
+  "_limits": "MB. WhatsApp takes documents up to 2 GB and videos from 64 to 100 MB, depending on the connection (faq.whatsapp.com/453914586839706, read on 2026-12-28). The defaults are lower because each file goes through a temporary copy.",
+  "limits": {
+    "mediaMB": { "default": 64, "max": 100 },
+    "documentMB": { "default": 100, "max": 2000 },
+    "receivedMB": { "default": 200, "max": 2000 },
+    "perRequest": { "default": 10, "max": 30 }
+  },
+  "media": {
+    "image": ["jpg", "jpeg", "png", "webp"],
+    "video": ["mp4", "mov", "3gp", "m4v"]
+  },
+  "refusedNames": [
+    "^\\.env",
+    "\\.env$",
+    "\\.(pem|pfx|p12|key|ppk|kdbx?|jks|keystore|ovpn|tfstate|tfvars|pgpass)$",
+    "\\.(pem|pfx|p12|key|tfstate)\\.",
+    "^id_(rsa|dsa|ecdsa|ed25519)",
+    "credential|credencia(l|is)",
+    "^\\.?(npmrc|pypirc|netrc|_netrc|git-credentials|pgpass|htpasswd)$",
+    "^(secrets?|segredos?|senhas?|passwords?|auth|tokens?)(\\.(json|ya?ml|toml|ini|txt|env|csv|xlsx?|docx?))?$",
+    "^(login data( for account)?|cookies(\\.sqlite)?|local state|web data)(-journal|-wal|-shm)?$",
+    "^(key[34]\\.db|cert[89]\\.db|signons\\.sqlite|logins.*\\.json)(-journal|-wal|-shm|\\..*)?$",
+    ":"
+  ],
+  "_refusedFolders": "The last three are data folders: the current one and the two from earlier versions. `npm run migrate` never deletes them, and the old one still holds a login.",
+  "refusedFolders": [
+    ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".password-store", "gcloud", "github cli",
+    "user data", ".config/gh", "credentials", "microsoft/protect", "microsoft/vault", ".whatsapp-agent-courier", ".carteiro-whatsapp", ".aviso-whatsapp"
+  ]
+}

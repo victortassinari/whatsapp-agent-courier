@@ -1,0 +1,174 @@
+/**
+ * The exchange folder and atomic writes.
+ *
+ * The rule that prevents races: each file has a single owner. The client writes `outbox/`, `attachments/`, `read/`, `listeners/` and
+ * `commands/`; the courier writes everything else. Nobody edits the other side's files, only reads or deletes them.
+ */
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/** Name of the data folder, in the user's home. */
+export const DATA_FOLDER = '.whatsapp-agent-courier';
+
+/** The data folder: `COURIER_DIR`, or one in the user's home, outside the repository. `data_dir`, in the client, has the same rule. */
+export function defaultDir(home = os.homedir(), fixed = process.env.COURIER_DIR) {
+  return fixed?.trim() ? path.resolve(fixed.trim()) : path.join(home, DATA_FOLDER);
+}
+
+/** Builds the paths the courier uses and creates the folders (the login folder is created only by the engine). */
+export function paths(dir = defaultDir()) {
+  const c = {
+    dir,
+    // The WhatsApp login (the account keys). Only the courier touches it.
+    session: path.join(dir, 'session'),
+    // Messages written as soon as they arrive, before anything else, waiting to be delivered.
+    incoming: path.join(dir, 'incoming'),
+    outbox: path.join(dir, 'outbox'),
+    receipts: path.join(dir, 'receipts'),
+    replies: path.join(dir, 'replies'),
+    // Messages with audio, already downloaded, waiting for the transcript before going to `replies/`.
+    transcribe: path.join(dir, 'transcribe'),
+    read: path.join(dir, 'read'),
+    // One file per agent that is (or was) listening for messages.
+    listeners: path.join(dir, 'listeners'),
+    // Temporary copies of what is going out (one folder per request), and files that arrived.
+    attachments: path.join(dir, 'attachments'),
+    received: path.join(dir, 'received'),
+    commands: path.join(dir, 'commands'),
+    state: path.join(dir, 'state.json'),
+    config: path.join(dir, 'config.json'),
+    counter: path.join(dir, 'counter.json'),
+    pairing: path.join(dir, 'pairing.json'),
+    // Digests of the last messages delivered, so none is delivered twice.
+    seen: path.join(dir, 'seen.json'),
+    // The answer to `npm run groups`, deleted as soon as it is shown.
+    groups: path.join(dir, 'groups.json'),
+    contacts: path.join(dir, 'contacts.json'),
+    stopped: path.join(dir, 'stopped-by-owner'),
+    diagnosis: path.join(dir, 'diagnosis.json'),
+    lock: path.join(dir, 'lock.json'),
+    // The pairing code, only while the setup assistant is waiting for it.
+    code: path.join(dir, 'code.json'),
+    log: path.join(dir, 'courier.log'),
+  };
+  fs.mkdirSync(dir, { recursive: true });
+  // Only the user can read it: the login and the numbers live there. On Windows, the user's home is already like that.
+  if (process.platform !== 'win32') try { fs.chmodSync(dir, 0o700); } catch { /* a disk without permissions, like the Windows one seen from WSL */ }
+  for (const d of [c.outbox, c.receipts, c.replies, c.transcribe, c.read, c.listeners, c.commands, c.attachments, c.received, c.incoming]) fs.mkdirSync(d, { recursive: true });
+  return c;
+}
+
+/** A short synchronous pause, only to retry a file swap refused by Windows. */
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Writes JSON through a temporary file and a rename, so nobody reads half of it.
+ * On Windows the rename fails while another process has the file open, hence the retries.
+ */
+export function writeJson(target, data) {
+  const tmp = `${target}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
+  for (let i = 0; ; i++) {
+    try {
+      fs.renameSync(tmp, target);
+      return;
+    } catch (error) {
+      if (i >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
+        fs.rmSync(tmp, { force: true });
+        throw error;
+      }
+      pause(25);
+    }
+  }
+}
+
+/** Another process (or the antivirus) has the file open: it goes away by itself. */
+const BUSY = ['EPERM', 'EACCES', 'EBUSY', 'EMFILE', 'ENFILE'];
+
+/**
+ * Reads JSON and says how it went: `{ data }`, `{ missing: true }`, `{ damaged: true }` or `{ busy: code }`.
+ * Retries while the file is busy, for up to `attempts` x 25 ms.
+ */
+export function readWithStatus(file, attempts = 8) {
+  for (let i = 1; ; i++) {
+    let raw;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') return { missing: true };
+      if (BUSY.includes(e.code) && i < attempts) { pause(25); continue; }
+      return { busy: e.code ?? 'unknown' };
+    }
+    try { return { data: JSON.parse(raw.replace(/^\ufeff/, '')) }; } catch { return { damaged: true }; }
+  }
+}
+
+/** Reads JSON; returns `fallback` if the file does not exist, is unreadable or does not open. */
+export function readJson(file, fallback = null) {
+  const r = readWithStatus(file);
+  return 'data' in r ? r.data : fallback;
+}
+
+/** Like `readJson`, but fails when the file exists and does not open: for what must not be mistaken for "does not exist". */
+export function readOrFail(file, fallback = null) {
+  const r = readWithStatus(file, 20);
+  if (r.busy) throw Object.assign(new Error('file busy'), { code: r.busy });
+  return 'data' in r ? r.data : fallback;
+}
+
+/** Names of the `.json` files in a folder, in order (the name starts with the time). */
+export function listJson(folder) {
+  try {
+    return fs.readdirSync(folder).filter((n) => n.endsWith('.json')).sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Event log. It only takes an event code and short fields chosen by the caller: never pass message text, a contact's name or the whole
+ * WhatsApp error.
+ */
+export function createLog(file, echo = false) {
+  return (event, fields = {}) => {
+    const extras = Object.entries(fields).map(([k, v]) => `${k}=${String(v).slice(0, 80)}`).join(' ');
+    const line = `${new Date().toISOString()} ${event}${extras ? ` ${extras}` : ''}`;
+    try {
+      if (fs.existsSync(file) && fs.statSync(file).size > 1_000_000) fs.renameSync(file, `${file}.1`);
+      fs.appendFileSync(file, `${line}\n`, 'utf8');
+    } catch {
+      // A log failure never takes the courier down.
+    }
+    if (echo) console.log(line);
+  };
+}
+
+/** Ending of an incoming message whose file was damaged. It may hold the sender's address, so it expires like everything else. */
+export const DAMAGED = '.damaged';
+
+/**
+ * Deletes old receipts, replies, read marks and damaged incoming messages, plus temporary files a crash left behind. It only looks at the
+ * folders in the list and never goes down into them: the login and the received files are never included.
+ */
+export function cleanOld(c, days, now = Date.now()) {
+  let deleted = 0;
+  const clean = (folder, matches, maxAge) => {
+    let names = [];
+    try { names = fs.readdirSync(folder).filter(matches); } catch { /* next time */ }
+    for (const name of names) {
+      const file = path.join(folder, name);
+      try {
+        const info = fs.lstatSync(file);
+        if (info.isFile() && now - info.mtimeMs > maxAge) { fs.rmSync(file); deleted++; }
+      } catch { /* still in use, or already gone: next time */ }
+    }
+  };
+  for (const folder of [c.receipts, c.replies, c.read, c.listeners]) clean(folder, (n) => n.endsWith('.json'), days * 86_400_000);
+  clean(c.incoming, (n) => n.endsWith(DAMAGED), days * 86_400_000);
+  for (const folder of [c.dir, c.outbox, c.receipts, c.replies, c.transcribe, c.read, c.listeners, c.incoming]) clean(folder, (n) => n.endsWith('.tmp'), 3_600_000);
+  return deleted;
+}

@@ -1,0 +1,30 @@
+{
+  "name": "whatsapp-agent-courier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Your code agents notify you on WhatsApp and read your reply. Unofficial, for your own use and at low volume.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "scripts": {
+    "setup": "node src/start.mjs setup",
+    "register": "node src/python.mjs client/register.py",
+    "unregister": "node src/python.mjs client/register.py --undo",
+    "courier": "node src/python.mjs client/courier.py",
+    "start": "node src/start.mjs courier",
+    "target": "node src/start.mjs courier --target",
+    "pair": "node src/start.mjs courier --pair",
+    "groups": "node src/start.mjs courier --groups",
+    "stop": "node src/start.mjs courier --stop",
+    "doctor": "node src/start.mjs courier --doctor",
+    "update": "node src/update.mjs",
+    "migrate": "node src/migrate.mjs",
+    "test": "node --test --test-concurrency=1 \"tests/*.test.mjs\"",
+    "test:py": "node src/python.mjs tests/test_register.py && node src/python.mjs tests/test_client.py --with-courier"
+  },
+  "dependencies": {
+    "baileys": "7.3.1"
+  }
+}
