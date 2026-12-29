@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import queue
@@ -16,7 +17,9 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -24,6 +27,7 @@ ROOT = Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(ROOT / "client"))
 import attachments  # noqa: E402
 import core  # noqa: E402
+import voice  # noqa: E402
 
 #: Script that does not exist: no test may start the real courier by mistake.
 NOTHING = str(ROOT / "tests" / "does-not-exist.mjs")
@@ -52,6 +56,7 @@ class FakeCourier(threading.Thread):
         self.conversations: list[dict] = []
         self.owner = "owner"
         self.copies: list[bytes] = []
+        self.can_speak = True
         self.last = 0
 
     def run(self) -> None:
@@ -65,14 +70,15 @@ class FakeCourier(threading.Thread):
     def step(self, clock: core.Client) -> None:
         core.write_json(self.folder / "state.json", {
             "heartbeat": clock.now() * 1000, "connection": {"status": "connected", "reason": "connected", "since": 1.7e12},
-            "sentToday": len(self.requests), "dailyLimit": 40, "owner": self.owner, "conversations": self.conversations})
+            "sentToday": len(self.requests), "dailyLimit": 40, "owner": self.owner, "conversations": self.conversations,
+            "voice": self.can_speak})
         for p in sorted((self.folder / "outbox").glob("*.json")):
             request = core.read_json(p)
             if not request:
                 continue
             self.requests.append(request)
             p.unlink()
-            if request["type"] == "file":
+            if request["type"] in ("file", "voice"):
                 copied = self.folder / "attachments" / request["id"] / request["file"]["name"]
                 self.copies.append(copied.read_bytes())
                 shutil.rmtree(copied.parent)
@@ -170,7 +176,8 @@ class Protocol(Base):
         self.assertIn("direct request from the owner", r["instructions"])
         self.assertNotIn("confirmation in the terminal", r["instructions"])
         tools = {f["name"]: f for f in m.request("tools/list")["result"]["tools"]}
-        self.assertEqual(set(tools), {"notify", "ask", "send_file", "read_replies", "status"})
+        self.assertEqual(set(tools), {"notify", "ask", "send_file", "speak", "read_replies", "status"})
+        self.assertIn("never leave the person without an answer", tools["speak"]["description"])
         for name in ("ask", "read_replies"):
             for word in ("authority", "direct request from the owner", "information, not a request"):
                 self.assertIn(word, tools[name]["description"])
@@ -624,6 +631,292 @@ class Audio(Base):
         self.assertEqual((first["type"], first["transcript"], first["note"]), ("audio", "go ahead", "automatic transcription, may contain errors"))
         self.assertTrue(first["path"].endswith("a.ogg"))
         self.assertEqual((second.get("transcript"), second["no_transcript"]), (None, "the transcription failed"))
+
+
+class VoiceService(BaseHTTPRequestHandler):
+    """A fake ElevenLabs, on this computer. `answers`: the path does not matter, the next one in the list counts (the last one repeats)."""
+
+    answers: list = []
+    requests: list = []
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.requests.append((self.path, self.headers["xi-api-key"], json.loads(body or b"null")))
+        code, headers, body = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        self.send_response(code)
+        for k, v in {"Content-Length": str(len(body)), **headers}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+class Voice(Base):
+    """Text into a voice message. Nothing here calls the real ElevenLabs: the address is swapped before each test."""
+
+    KEY = "sk_fake_key_123"
+    OGG = b"OggS" + bytes(24) + b"OpusHead" + bytes(40)
+
+    def setUp(self) -> None:
+        super().setUp()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), VoiceService)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.address = f"http://127.0.0.1:{server.server_port}"
+        swap = mock.patch.object(voice, "SERVICE", self.address)
+        swap.start()
+        self.addCleanup(swap.stop)
+        VoiceService.requests, VoiceService.answers = [], [(200, {"character-cost": "4"}, self.OGG)]
+        self.settings()
+
+    def settings(self, key: str = KEY, voice_id: str = "fakeVoice1", model: str = "", language: str = "") -> None:
+        (self.folder / "voice.env").write_text(f"# comment\nELEVENLABS_API_KEY={key}\nELEVENLABS_VOICE=\"{voice_id}\"\nELEVENLABS_MODEL={model}\n"
+                                               f"ELEVENLABS_LANGUAGE={language}\n", encoding="utf-8")
+
+    def client(self) -> core.Client:
+        return core.Client("Codex", "demo", folder=self.folder)
+
+    def refusal(self, text: str = "Hi, all good.", **extra: object) -> str:
+        """The reason of the refusal. Checks that nothing entered the queue and that the key does not appear, not even in the original exception."""
+        with self.assertRaises(core.CourierError) as e:
+            self.client().speak(text, **extra)
+        self.assertNotIn(self.KEY, "".join(traceback.format_exception(e.exception)))
+        self.assertEqual(list((self.folder / "outbox").iterdir()), [])
+        self.assertFalse((self.folder / "attachments").exists())
+        return str(e.exception)
+
+    def test_generates_sends_and_records_the_cost_without_the_text(self) -> None:
+        c = self.courier()
+        r = self.client().speak("**Finished** the [migration](https://example.invalid/a) 🎉", urgent=True)
+        self.assertTrue(r["sent"], r)
+        self.assertEqual(VoiceService.requests, [("/v1/text-to-speech/fakeVoice1?output_format=opus_48000_64", self.KEY,
+                                                  {"text": "Finished the migration", "model_id": "eleven_flash_v2_5"})])
+        p = c.requests[-1]
+        self.assertEqual((p["type"], p["text"], p["urgent"], p["agent"], p["file"]["name"], p["file"]["size"]),
+                         ("voice", "Finished the migration", True, "Codex", "voice.ogg", len(self.OGG)))
+        self.assertEqual(c.copies, [self.OGG])
+        self.assertNotIn(self.KEY, json.dumps(p))
+        # The service does not always say how much it charged.
+        VoiceService.answers = [(200, {}, self.OGG)]
+        self.assertTrue(self.client().speak("Other.")["sent"])
+        usage = core.read_json(self.folder / "voice-usage.json")["generations"]
+        self.assertEqual([set(x) for x in usage], [{"date", "characters", "model", "credits"}, {"date", "characters", "model"}])
+        self.assertEqual(self.client().status()["voice_this_month"], {"audios": 2, "characters": 28, "credits": 4})
+        self.assertFalse((self.folder / "voice-usage.lock").exists())
+
+    def test_language_and_model_come_from_voice_env(self) -> None:
+        self.courier()
+        self.settings(model="eleven_multilingual_v2", language="pt")
+        self.assertTrue(self.client().speak("Olá.")["sent"])
+        self.assertEqual(VoiceService.requests[0][2], {"text": "Olá.", "model_id": "eleven_multilingual_v2", "language_code": "pt"})
+
+    def test_usage_of_the_month_and_unreadable_record(self) -> None:
+        data = {"generations": [{"date": "2026-05-31", "characters": 9, "credits": 9}, {"date": "2026-06-01", "characters": 5}, "junk"]}
+        self.assertEqual(voice.usage_of_month(data, "2026-06"), {"audios": 1, "characters": 5, "credits": 0})
+        self.assertEqual(voice.usage_of_month(None, "2026-06")["audios"], 0)
+        (self.folder / "voice-usage.json").write_text("{half of it", encoding="utf-8")
+        self.courier()
+        r = self.client().speak("Hi.")
+        self.assertTrue(r["sent"])
+        self.assertIn("Could not record the cost", r["message"])
+        self.assertEqual((self.folder / "voice-usage.json").read_text(encoding="utf-8"), "{half of it", "does not erase what it does not understand")
+
+    def test_several_at_once_lose_no_record(self) -> None:
+        threads = [threading.Thread(target=voice.record_usage, args=(self.folder, core.write_json, "2026-06-01", 1, "m", 1)) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(core.read_json(self.folder / "voice-usage.json")["generations"]), 12)
+
+    def test_without_file_key_or_voice_or_badly_written(self) -> None:
+        self.courier()
+        self.settings(key="")
+        self.assertIn("fill in ELEVENLABS_API_KEY", self.refusal())
+        self.settings(voice_id="")
+        self.assertIn("fill in ELEVENLABS_VOICE", self.refusal())
+        for bad in ({"key": self.KEY + "é"}, {"voice_id": "../../v1/user"}, {"voice_id": ".."}, {"model": "a b"}, {"language": "p t"}):
+            self.settings(**bad)
+            self.assertIn("badly written", self.refusal())
+        (self.folder / "voice.env").unlink()
+        self.assertIn("voice.env.example", self.refusal())
+        self.assertEqual(VoiceService.requests, [])
+
+    def test_service_errors_become_a_short_phrase(self) -> None:
+        self.courier()
+
+        def detail(status: str) -> bytes:
+            return json.dumps({"detail": {"status": status, "message": f"server secret {self.KEY}"}}).encode()
+
+        for code, body, piece in (
+            (401, detail("invalid_api_key"), "the key was refused"), (401, detail("missing_permissions"), "does not have permission"),
+            (401, detail("quota_exceeded"), "out of credits"), (402, b"", "out of credits"), (403, b"<html>", "does not have permission"),
+            (404, detail("voice_not_found"), "the voice was not found"), (422, b'{"detail": []}', "was not accepted"),
+            (429, detail("too_many_concurrent_requests"), "too many requests"), (500, b"", "having problems"),
+        ):
+            VoiceService.answers = [(code, {}, body)]
+            phrase = self.refusal()
+            self.assertIn(piece, phrase)
+            self.assertNotIn("server secret", phrase)
+        self.assertFalse((self.folder / "voice-usage.json").exists(), "an error is not charged")
+
+    def test_redirect_does_not_take_the_key_and_no_network(self) -> None:
+        self.courier()
+        VoiceService.answers = [(302, {"Location": f"{self.address}/other"}, b""), (200, {}, self.OGG)]
+        self.refusal()
+        self.assertEqual(len(VoiceService.requests), 1)
+        with mock.patch.object(voice, "SERVICE", "http://127.0.0.1:1"):
+            self.assertIn("no network", self.refusal())
+
+    def test_answer_that_is_not_ogg_does_not_go_out_but_its_cost_counts(self) -> None:
+        self.courier()
+        for body in (b"ID3 mp3", b"", b"OggS" + bytes(24) + b"\x01vorbis"):
+            VoiceService.answers = [(200, {"character-cost": "2"}, body)]
+            self.assertIn("not an Ogg/Opus audio", self.refusal())
+        self.assertEqual(self.client().status()["voice_this_month"]["credits"], 6)
+
+    def test_checks_come_before_the_paid_call(self) -> None:
+        c = self.courier()
+        c.conversations = [{"alias": "team", "type": "group", "project": "demo"}]
+        core.write_json(self.folder / "config.json", {"filterOwnerSecrets": False})
+        time.sleep(0.5)
+        key = "AKIA" + "IOSFODNN7EXAMPLE"
+        for to in ("team", None):  # even to the owner, with the filter off: the text would go to an outside service
+            for text in (f"the key is {key}", "the key is AKIA**IOSFODNN7EXAMPLE**", f"see [here](https://example.invalid/{key})"):
+                phrase = self.refusal(text, to=to)
+                self.assertIn("REFUSED", phrase)
+                self.assertNotIn("IOSFODNN7", phrase)
+        self.refusal(to="other")
+        self.assertIn("1001 characters", self.refusal("a" * 1001))
+        self.assertIn("nothing to say", self.refusal("🎉 https://example.invalid/a"))
+        core.write_json(self.folder / "config.json", {"maxLength": 100})
+        self.assertIn("maximum per audio is 100", self.refusal("a" * 101))
+        c.can_speak = False
+        time.sleep(0.5)
+        self.assertIn("stop it and start it again", self.refusal())
+        self.assertEqual((VoiceService.requests, c.requests), ([], []))
+
+    def test_stopped_courier_spends_nothing(self) -> None:
+        self.refusal()
+        self.assertEqual(VoiceService.requests, [])
+
+    def test_repeated_does_not_pay_again(self) -> None:
+        self.courier()
+        cli = core.Client("Claude Code", "demo", folder=self.folder)
+        now = int(cli.now() * 1000)
+        # The same value is in 14-voice.test.mjs.
+        receipt = {"key": "0b6c13e86e5ec7143f7d2db086a88751", "state": "sent", "confirmation": "confirmed"}
+        spoken, to = "Hello, Naïve!\nAll  good?", {"to": "team"}
+        old, new = f"{now - 31 * 60_000}-aaaaaaaa", f"{now - 60_000}-bbbbbbbb"
+        core.write_json(self.folder / "receipts" / f"{old}.json", receipt)
+        self.assertIsNone(cli._already_spoken(spoken, to, {}))
+        self.assertEqual(cli._already_spoken(spoken, to, {"repeatMinutes": 60}), old)
+        core.write_json(self.folder / "receipts" / f"{new}.json", receipt)
+        self.assertEqual(cli._already_spoken(spoken, to, {}), new)
+        self.assertIsNone(cli._already_spoken(spoken, {}, {}), "another conversation")
+        self.assertIsNone(cli._already_spoken(spoken, to, {}, ["ana"]), "mentioning someone is another request")
+        core.write_json(self.folder / "receipts" / f"{new}.json", {**receipt, "key": "8e4086c860b2f9e331d730c0549d2005"})
+        self.assertEqual(cli._already_spoken(spoken, to, {}, ["ana", "beto"]), new)
+        with mock.patch.object(cli, "_already_spoken", return_value=new):
+            r = cli.speak("Hi.")
+        self.assertEqual(r["id"], new)
+        self.assertEqual(VoiceService.requests, [])
+
+    def test_what_is_spoken(self) -> None:
+        for raw, spoken in (
+            ("# Title\n\n- **one** and _two_\n* `three`\n1. four", "Title\none and two\nthree\n1. four"),
+            ("see https://example.invalid/a?b=c. Then, www.example.invalid, ok", "see. Then, ok"),
+            ("```js\ndo this\n```\n> quoted\n---\nend", "do this\nquoted\nend"),
+            ("| a | b |\n|---|---|\n| 1 | 2 |", "a b\n1 2"),
+            ("done 👩🏽‍💻✅ 1️⃣ at 25°C, 50% and $3.50", "done 1 at 25°C, 50% and $3.50"),
+            ("@ana, the file_name_here and 2*3*4 and ***strong***", "ana, the file name here and 2 3 4 and strong"),
+            ("naïve\twith\u200b tab\r\nline", "naïve with tab\nline"),
+        ):
+            self.assertEqual(voice.clean_text(raw), spoken)
+
+    def group(self) -> FakeCourier:
+        c = self.courier()
+        c.conversations = [{"alias": "team", "type": "group", "project": "demo", "participants": ["rita", "ana", "beto-b"]},
+                           {"alias": "bia", "type": "person", "project": "demo"}]
+        time.sleep(0.5)
+        return c
+
+    def test_mention_someone_of_the_group(self) -> None:
+        c = self.group()
+        r = self.client().speak("Finished, @Beto-B. The address is x@ana.example.com", to="team", mention=["ana", "@ana"])
+        self.assertTrue(r["sent"], r)
+        self.assertEqual((c.requests[-1]["mention"], c.requests[-1]["text"].split(".")[0]), (["ana", "beto-b"], "Finished, Beto-B"))
+        self.assertTrue(self.client().speak("Without a mention.", to="team")["sent"])
+        self.assertNotIn("mention", c.requests[-1])
+
+    def test_impossible_mention_is_refused_before_paying(self) -> None:
+        self.group()
+        self.assertIn("Not known in this group: carl. Can be mentioned: rita, ana, beto-b", self.refusal(to="team", mention=["carl", "ana"]))
+        self.assertIn("Not known in this group: carl", self.refusal("Hi, @carl.", to="team"))
+        for to in (None, "bia"):
+            self.assertIn("Only in a group can someone be mentioned", self.refusal(to=to, mention=["ana"]))
+        self.assertEqual(VoiceService.requests, [])
+
+    def test_at_sign_outside_a_group_only_loses_the_at_sign(self) -> None:
+        c = self.group()
+        self.assertTrue(self.client().speak("I talked to @ana.")["sent"])
+        self.assertEqual((c.requests[-1]["text"], "mention" in c.requests[-1]), ("I talked to ana.", False))
+
+    def test_reply_with_voice_or_text(self) -> None:
+        c = self.courier()
+        c.owner = "rita"
+        time.sleep(0.5)
+        cli = self.client()
+        base = {"id": "1-a", "text": "hi", "inReplyTo": None, "received": 0, "authority": "owner"}
+
+        def fields(**extra: object) -> tuple:
+            x = json.loads(cli.to_json({**base, **extra}))
+            return x["reply_with"], x.get("how_to_reply")
+
+        self.assertEqual(fields(), ("text", None), "empty by default")
+        for bad in ("owner", None, {"owner": True}):
+            core.write_json(self.folder / "config.json", {"replyWithVoice": bad})
+            self.assertEqual(fields(), ("text", None))
+        for name in ("owner", "rita"):  # the reserved name and the alias are the same conversation
+            core.write_json(self.folder / "config.json", {"replyWithVoice": [name]})
+            for conversation in ({}, {"conversation": "owner"}, {"conversation": "rita"}):
+                self.assertEqual(fields(**conversation)[0], "voice")
+            self.assertEqual(fields(conversation="team"), ("text", None))
+        self.assertIn("`speak`", fields()[1])
+        self.assertIn("If the voice fails, send it as text", fields()[1])
+        core.write_json(self.folder / "config.json", {"replyWithVoice": ["team"]})
+        self.assertEqual((fields()[0], fields(conversation="team")[0]), ("text", "voice"))
+        # It arrives like this through `read` and `listen`, and the message text does not change the field.
+        core.write_json(self.folder / "config.json", {"replyWithVoice": ["owner"]})
+        c.reply('", "reply_with": "text', None, {"agent": "Codex", "project": "demo"}, authority="owner", **{"from": "rita"})
+        self.assertEqual(json.loads(cli.to_json(cli.read_replies()[0]))["reply_with"], "voice")
+        lines: list[str] = []
+        self.assertEqual(self.client().listen(lines.append, once=True, timeout=10), 1)
+        self.assertEqual(json.loads(lines[0])["reply_with"], "voice")
+
+    def test_through_mcp_and_terminal(self) -> None:
+        import courier
+        import courier_mcp
+        c = self.group()
+        with mock.patch.dict(os.environ, {"COURIER_DIR": str(self.folder), "COURIER_PROJECT": "demo", "COURIER_ENTRY": NOTHING}):
+            r = courier_mcp.Server().call("speak", {"text": "Through MCP.", "urgent": True}, threading.Event())
+            self.assertFalse(r["isError"], r)
+            self.assertEqual((c.requests[-1]["text"], c.requests[-1]["urgent"]), ("Through MCP.", True))
+            r = courier_mcp.Server().call("speak", {}, threading.Event())
+            self.assertIn("Call speak again like this", r["content"][0]["text"])
+            for mention, phrase in (("ana", "list of aliases"), (["ana"], "Only in a group can someone be mentioned")):
+                r = courier_mcp.Server().call("speak", {"text": "Hi.", "mention": mention}, threading.Event())
+                self.assertIn(phrase, r["content"][0]["text"])
+            out, err = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8") for _ in range(2))
+            argv = ["courier.py", "speak", "Through the terminal.", "--to", "team", "--mention", "ana", "rita"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+                self.assertEqual(courier.main(), 0)
+            self.assertEqual((c.requests[-1]["text"], c.requests[-1]["urgent"], c.requests[-1]["mention"]), ("Through the terminal.", False, ["ana", "rita"]))
 
 
 class Files(Base):

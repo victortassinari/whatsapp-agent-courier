@@ -1,8 +1,8 @@
 /**
  * The exchange folder and atomic writes.
  *
- * The rule that prevents races: each file has a single owner. The client writes `outbox/`, `attachments/`, `read/`, `listeners/` and
- * `commands/`; the courier writes everything else. Nobody edits the other side's files, only reads or deletes them.
+ * The rule that prevents races: each file has a single owner. The client writes `outbox/`, `attachments/`, `read/`, `listeners/`,
+ * `commands/` and `voice-usage.json`; the courier writes everything else. Nobody edits the other side's files, only reads or deletes them.
  */
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -48,6 +48,9 @@ export function paths(dir = defaultDir()) {
     // The answer to `npm run create-group`, deleted as soon as it is read.
     groupCreated: path.join(dir, 'group-created.json'),
     contacts: path.join(dir, 'contacts.json'),
+    // The voice key, written by the owner, and what the voice cost. Only the client opens them; here, only the migration carries them along.
+    voice: path.join(dir, 'voice.env'),
+    voiceUsage: path.join(dir, 'voice-usage.json'),
     stopped: path.join(dir, 'stopped-by-owner'),
     diagnosis: path.join(dir, 'diagnosis.json'),
     lock: path.join(dir, 'lock.json'),

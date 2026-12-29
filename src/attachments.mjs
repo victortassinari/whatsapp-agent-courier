@@ -77,6 +77,14 @@ export function checkCopy(file, { name, size, asDocument }, limits, { noFilter =
   return null;
 }
 
+/** Does it start like an Ogg/Opus audio, the only format of a voice message? */
+export function isVoice(file) {
+  const b = Buffer.alloc(512);
+  const f = fs.openSync(file, 'r');
+  try { fs.readSync(f, b, 0, b.length, 0); } finally { fs.closeSync(f); }
+  return b.toString('latin1', 0, 4) === 'OggS' && b.includes('OpusHead');
+}
+
 /** Is the copy still, byte by byte, the one the client checked? Returns the reason for refusing it, or null. */
 export async function checkDigest(file, { size, sha256 }) {
   const digest = createHash('sha256');

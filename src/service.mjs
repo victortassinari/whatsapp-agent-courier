@@ -3,15 +3,15 @@ import { proto } from 'baileys';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sendingKind, checkCopy, checkDigest, keepReceived, mimeOf } from './attachments.mjs';
+import { sendingKind, checkCopy, checkDigest, isVoice, keepReceived, mimeOf } from './attachments.mjs';
 import { DAMAGED, writeJson, readWithStatus, readJson, readOrFail, cleanOld, listJson } from './files.mjs';
 import { DEFAULT_OWNER, checkNewGroup, numberDigest, readList, sameNumber, saveNewGroup } from './contacts.mjs';
 import { Addresses } from './addresses.mjs';
 import { translate } from './message.mjs';
 import { isGroup, addressOf, EngineError, numberOf } from './engine.mjs';
 import {
-  authorityOf, repeatKey, counterOfDay, localDay, inQuietHours, route, routeFromConversation, readConfig, mentionPeople, buildMessage, waitReason, replaceMentions,
-  validateRequest,
+  authorityOf, repeatKey, counterOfDay, localDay, inQuietHours, route, routeFromConversation, readConfig, mentionPeople, buildMessage, buildSignature, waitReason,
+  replaceMentions, validateRequest,
 } from './rules.mjs';
 import { findSecret } from './secrets.mjs';
 import { transcribe } from './transcription.mjs';
@@ -150,8 +150,10 @@ export class Service {
         quietHours: config.quietHours,
         quietNow: inQuietHours(config.quietHours, new Date(this.now())),
         owner: this.owner,
-        conversations: this.conversations.map((x) => ({ alias: x.alias, type: x.type, project: x.project, ready: typeof this.#addressFor(x) === 'string' })),
+        conversations: this.conversations.map((x) => ({ alias: x.alias, type: x.type, project: x.project, ready: typeof this.#addressFor(x) === 'string',
+          ...(x.type === 'group' ? { participants: x.participants.map((p) => p.alias) } : {}) })),
         problem: this.problem ?? this.badList,
+        voice: true, // this courier can send a voice message: the client checks before paying for one
         contacts: this.badList ? (this.contacts ? 'using_previous_list' : 'no_list') : 'ok',
       });
     } catch (e) {
@@ -262,6 +264,7 @@ export class Service {
       return;
     }
     if (await this.#targetHasChanged()) return;
+    await this.#attemptAsync('signature', () => this.#sign()); // the one missing, for an audio that already went out
     await this.#sendNext();
   }
 
@@ -358,7 +361,7 @@ export class Service {
     const next = {
       ...(before ?? {
         id: item.id, tag: item.tag, type: item.type, agent: item.agent, project: item.project, ...(item.to ? { to: item.to } : {}),
-        key: repeatKey(item), times: 1, attempts: 0,
+        ...(item.mention ? { mention: item.mention } : {}), key: repeatKey(item), times: 1, attempts: 0,
       }),
       reason: null, updated: this.now(), ...extra, state,
     };
@@ -439,7 +442,13 @@ export class Service {
       this.#finish(item, 'refused', { reason: `secret: ${secret}` });
       return;
     }
-    const refusal = item.file && checkCopy(this.#copyOf(item), item.file, config.files, { noFilter });
+    const conv = this.conversations.find((x) => x.alias === item.to);
+    if (item.mention && !(conv?.type === 'group' && item.mention.every((a) => conv.participants.some((p) => p.alias === a)))) {
+      this.#finish(item, 'refused', { reason: 'unknown_mention' });
+      return;
+    }
+    const refusal = item.file && (checkCopy(this.#copyOf(item), item.file, config.files, { noFilter })
+      ?? (item.type === 'voice' && !isVoice(this.#copyOf(item)) ? 'invalid_voice' : null));
     if (refusal) {
       this.#finish(item, 'refused', { reason: refusal });
       return;
@@ -517,14 +526,18 @@ export class Service {
     // Count before sending: if it crashes halfway, the limit errs toward fewer messages, never more. The id too, to recognize the confirmation.
     writeJson(this.c.counter, { ...counter, sent: counter.sent + 1, lastSent: this.now(), lastBatch: item.batch ?? null });
     const messageId = this.engine.newId();
-    this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId });
+    const isSpeech = item.type === 'voice';
+    // The missing signature is saved before the audio leaves: if the courier crashes halfway, it still goes. In the owner's conversation there is
+    // none: only the owner and the agents are there, and quoting the audio is enough to answer.
+    const signs = isSpeech && !!conv;
+    this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId, ...(signs ? { signature: 'missing' } : {}) });
     const inGroup = conv?.type === 'group';
     const { text, numbers } = mentionPeople(buildMessage(item, receipt.times, inGroup, this.#L()), inGroup ? conv.participants : [], (n) => this.addresses.canonical(n));
     const mentions = numbers.map(addressOf);
     const keepAlive = setInterval(() => { this.lastCycle = this.now(); }, 10_000);
     try {
       const { name, asDocument } = item.file ?? {};
-      const signal = item.file
+      const signal = isSpeech ? await this.engine.sendVoice(target, this.#copyOf(item), messageId) : item.file
         ? await this.engine.sendFile(target, { path: this.#copyOf(item), kind: sendingKind(name, asDocument), name, mime: mimeOf(name), caption: text, mentions }, messageId)
         : await this.engine.sendText(target, text, messageId, mentions);
       this.problem = null;
@@ -534,7 +547,7 @@ export class Service {
       const code = errorCode(e);
       const times = (this.sendFailures.get(item.id)?.times ?? 0) + 1;
       this.sendFailures.set(item.id, { times, until: code === 'disconnected' ? 0 : this.now() + Math.min(15_000 * 4 ** (times - 1), 15 * 60_000) });
-      this.#receipt(item, 'queued', { reason: ['disconnected', 'group_no_access'].includes(code) ? code : 'send_problem', attempts: receipt.attempts, messageId: null });
+      this.#receipt(item, 'queued', { reason: ['disconnected', 'group_no_access'].includes(code) ? code : 'send_problem', attempts: receipt.attempts, messageId: null, ...(signs ? { signature: null } : {}) });
       writeJson(this.c.counter, counter);
       this.log('send_failed', { code, times });
       if (code === 'disconnected') return;
@@ -544,6 +557,43 @@ export class Service {
         await this.notify(L.service.sendFailingTitle, code === 'group_no_access' ? L.service.sendFailingGroup(conv.alias) : L.service.sendFailingOther(code));
       }
     } finally { clearInterval(keepAlive); }
+    // Outside the block above: a failure here cannot put back in the queue an audio that already went out.
+    if (signs) await this.#sign();
+  }
+
+  /**
+   * Writes who sent the audio, right after it. If it does not go out, tries again until expiry, even after a restart. With a doubtful answer from
+   * the server, it does not repeat. A reply that quotes the audio is linked by its id; one that quotes the signature, by the tag.
+   */
+  async #sign() {
+    const { expireHours } = this.config;
+    const keyOf = (r) => `${r.id}/signature`;
+    const r = this.receipts.find((x) => x.signature === 'missing' && (['sending', 'sent'].includes(x.state) || x.reason === 'unconfirmed')
+      && this.now() >= (this.sendFailures.get(keyOf(x))?.until ?? 0) && this.now() - x.created < expireHours * 3_600_000);
+    if (!r) return;
+    const conv = this.conversations.find((x) => x.alias === r.to);
+    const target = conv ? this.#addressFor(conv) : null;
+    if (target === undefined) return;
+    let how = 'no_target'; // the conversation left contacts.json
+    if (target) {
+      try {
+        const { text, numbers } = mentionPeople(buildSignature(r, this.#L()), conv.type === 'group' ? conv.participants : [], (n) => this.addresses.canonical(n));
+        const signal = await this.engine.sendText(target, text, this.engine.newId(), numbers.map(addressOf));
+        how = signal === 'refused' ? 'refused' : 'sent';
+      } catch (e) {
+        const times = (this.sendFailures.get(keyOf(r))?.times ?? 0) + 1;
+        this.sendFailures.set(keyOf(r), { times, until: this.now() + Math.min(5000 * 4 ** (times - 1), 15 * 60_000) });
+        this.log('signature_failed', { code: errorCode(e), times });
+        return;
+      }
+    }
+    this.sendFailures.delete(keyOf(r));
+    // Look again: the confirmation of the audio may have replaced the receipt during the wait.
+    const current = this.receipts.find((x) => x.id === r.id);
+    if (current) this.#receipt(current, current.state, { reason: current.reason, updated: current.updated, signature: how });
+    if (!target) return;
+    const counter = counterOfDay(readJson(this.c.counter), new Date(this.now()));
+    writeJson(this.c.counter, { ...counter, sent: counter.sent + 1, lastSent: this.now() });
   }
 
   /** The server answered about one of our messages, now or much later, even from another time the courier was running. */

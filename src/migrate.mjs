@@ -457,6 +457,9 @@ function oldInTheWay(source, otherSide) {
   return otherSide(source) && fs.existsSync(path.join(source, 'trava.json')) ? 'old_unseen' : null;
 }
 
+/** The voice may be set up in the new folder before migrating: it is a setting, and stays. */
+const VOICE_FILES = ['voice.env', 'voice-usage.json'];
+
 /** Why the new folder cannot be replaced, or null. What it may have is what the courier itself creates, without list and without login. */
 function targetInTheWay(dest) {
   if (!fs.existsSync(dest)) return null;
@@ -465,7 +468,8 @@ function targetInTheWay(dest) {
   const pid = readJson(path.join(dest, 'lock.json'), null)?.pid;
   if (listFiles(path.join(dest, 'session')).length || (pid && isAlive(pid))) return 'target_login';
   const known = new Set(['courier.log.1', 'session', 'incoming', 'outbox', 'receipts', 'replies', 'transcribe', 'read', 'listeners', 'attachments', 'received', 'commands', 'state.json',
-    'config.json', 'counter.json', 'pairing.json', 'seen.json', 'groups.json', 'stopped-by-owner', 'diagnosis.json', 'lock.json', 'code.json', 'courier.log']);
+    'config.json', 'counter.json', 'pairing.json', 'seen.json', 'groups.json', 'stopped-by-owner', 'diagnosis.json', 'lock.json', 'code.json', 'courier.log',
+    ...VOICE_FILES]);
   return listFiles(dest).some((e) => !known.has(e.name)) ? 'target_not_empty' : null;
 }
 
@@ -510,6 +514,7 @@ export function migrate({ from, to, now = Date.now, home = os.homedir(), otherSi
   fs.mkdirSync(work, { recursive: true });
   fs.writeFileSync(path.join(work, UNFINISHED), '');
   const paired = copyAll(source, paths(work), contacts, readJson(path.join(dest, 'config.json'), null), now);
+  for (const name of VOICE_FILES) if (fs.existsSync(path.join(dest, name))) copyFile(path.join(dest, name), path.join(work, name));
 
   beforeSwap();
   // Someone may have started the old one, or used the new folder, during the copy.

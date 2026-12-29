@@ -88,7 +88,9 @@ test('nothing from the data folder is versioned', () => {
     'groups.json', 'group-created.json', 'courier.log', 'stopped-by-owner', 'session/login.db', 'outbox/x.json', 'replies/x.json', 'receipts/x.json',
     'received/x.jpg', 'attachments/x.jpg', 'incoming/x.json', 'read/x.json', 'transcribe/x.json', 'listeners/x.json',
     '.whatsapp-agent-courier/contacts.json', 'contatos.json', 'estado.json', 'pareamento.json', 'sessao/login.db',
-    '.carteiro-whatsapp/contatos.json', '.aviso-whatsapp/contatos.json', '.env'];
+    '.carteiro-whatsapp/contatos.json', '.aviso-whatsapp/contatos.json', '.env',
+    'voice.env', 'voice-usage.json', 'voice-usage.lock'];
   assert.deepEqual(fromFolder.filter((x) => !git('check-ignore', '--no-index', x)), [], 'missing from .gitignore');
-  assert.ok(!git('check-ignore', '--no-index', 'contacts.example.json'));
+  for (const x of ['contacts.example.json', 'voice.env.example']) assert.ok(!git('check-ignore', '--no-index', x), x);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'voice.env.example'), 'utf8'), /^\w+=\S/m, 'the example has no value');
 });

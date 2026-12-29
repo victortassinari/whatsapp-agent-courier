@@ -66,6 +66,8 @@ limit, quiet hours and filter.
 claude -p "..." --allowedTools mcp__whatsapp-agent-courier__notify
 ```
 
+To let it answer [by voice](voice.md) too, also allow `mcp__whatsapp-agent-courier__speak`. Each call is paid.
+
 ### Light models that forget the text
 
 Some smaller models call `notify` without the `text` field. The tool answers with the right example, and usually it gets it right the second time. Writing

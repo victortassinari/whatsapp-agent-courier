@@ -1,12 +1,12 @@
 /**
- * Everything that talks to WhatsApp, behind a few functions: `start`, `sendText`, `sendFile`, `react`, `download`, `state` and `stop`,
- * plus the number and group lookups. What arrives and what the server confirms go out through the functions passed to `listen`.
+ * Everything that talks to WhatsApp, behind a few functions: `start`, `sendText`, `sendFile`, `sendVoice`, `react`, `download`, `state` and
+ * `stop`, plus the number and group lookups. What arrives and what the server confirms go out through the functions passed to `listen`.
  *
  * No function here writes a number, name or text to the log: errors go out with a code only.
  */
 import {
-  areJidsSameUser, generateMessageIDV2, isJidBroadcast, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser,
-  WAMessageStatus,
+  areJidsSameUser, generateMessageIDV2, getAudioDuration, isJidBroadcast, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode,
+  jidNormalizedUser, WAMessageStatus,
 } from 'baileys';
 import fs from 'node:fs';
 import { PACKAGE } from './package.mjs';
@@ -351,6 +351,12 @@ export class Engine {
     if (kind === 'image') return this.#send(jid, { image: { url: file }, jpegThumbnail: null, ...imageSize(file), ...common }, id, limit);
     if (kind === 'video') return this.#send(jid, { video: { url: file }, jpegThumbnail: null, ...common }, id, limit);
     return this.#send(jid, { document: { url: file }, fileName: name, ...common }, id, limit);
+  }
+
+  /** Voice message, from an Ogg/Opus file. It takes no caption. It goes without the drawing of the sound wave: making it would need one more dependency. */
+  async sendVoice(jid, file, id) {
+    const duration = await getAudioDuration(file);
+    return this.#send(jid, { audio: { url: file }, ptt: true, ...(duration ? { seconds: Math.ceil(duration) } : {}), mimetype: 'audio/ogg; codecs=opus' }, id);
   }
 
   async #send(jid, content, id, limit = SEND_WAIT) {

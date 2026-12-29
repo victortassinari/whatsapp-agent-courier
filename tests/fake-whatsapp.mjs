@@ -79,11 +79,11 @@ export class FakeWhatsapp {
         if (c.react) { await server.beforeReact?.(); server.reactions.push({ jid, text: c.react.text, id: c.react.key.id, participant: c.react.key.participant }); return {}; }
         server.failSend?.('before', { jid, c });
         if (c.linkPreview === undefined && c.text) throw new Error('would look up the link preview on the internet');
-        const [type] = ['image', 'video', 'document'].filter((t) => c[t]);
+        const [type] = ['image', 'video', 'document', 'audio'].filter((t) => c[t]);
         if (['image', 'video'].includes(type) && c.jpegThumbnail === undefined) throw new Error('would call a program for the thumbnail');
         config.patchMessageBeforeSending({ conversation: c.text });
         server.failSend?.('after', { jid, c });
-        server.sent.push({ jid, id, type: type ?? 'text', text: c.text ?? c.caption, name: c.fileName, mime: c.mimetype, width: c.width, content: type && fs.readFileSync(c[type].url, 'utf8'), ...(c.mentions ? { mentions: c.mentions } : {}) });
+        server.sent.push({ jid, id, type: type ?? 'text', text: c.text ?? c.caption, name: c.fileName, mime: c.mimetype, width: c.width, content: type && fs.readFileSync(c[type].url, 'utf8'), ...(c.mentions ? { mentions: c.mentions } : {}), ...(c.audio ? { ptt: c.ptt, seconds: c.seconds } : {}) });
         server.onSend?.(server.sent.at(-1));
         // The server answers after sendMessage returns, never before.
         if (server.confirms !== 'silent') setImmediate(() => server.confirm(id, server.confirms === 'refuse' ? '463' : undefined));

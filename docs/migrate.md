@@ -44,6 +44,7 @@ code to type and no list to rewrite.
   they may be refused. To go back, only in your conversation, set `"filterOwnerSecrets": false` in `config.json` in the data folder.
 - **Owner alias.** It comes from your alias in the groups on the list. If there is none, it is `owner`. To choose one, set `"owner_alias"` in
   `contacts.json`. The name `owner` always counts as a destination.
+- **Voice replies.** The migration does not carry a voice key or voice settings from the old folder: set them up again as in [voice replies](voice.md).
 - **New alias rules.** No other conversation or person may use the owner's alias or `owner`. `npm run doctor` and the courier terminal show the refused
   entry.
 - **Language.** The previous version only spoke Portuguese. The new one speaks English by default; to keep Portuguese, set `"language": "pt-BR"` in

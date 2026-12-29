@@ -7,6 +7,7 @@ npm run test:py       # agent registration, client and MCP
 ```
 
 No test uses the network, connects to WhatsApp, or touches your data folder: `tests/fake-whatsapp.mjs` plays the server.
+ElevenLabs is also fake, a small server on this computer: no test uses a key or spends credits.
 
 - **Never put real data** in code, test, issue or print: phone numbers, group names, your user's paths. Example phones end in eight equal digits, like
   `5511900000000`. `tests/10-privacy.test.mjs` refuses the rest.

@@ -4,6 +4,7 @@
   python courier.py notify "finished the migration" [--urgent] [--plain]   (--plain: text only, no signature, to copy)
   python courier.py ask "can I go with option B?" [--timeout 600]
   python courier.py send photo.png report.pdf [--caption "new screen"] [--as-document] [--urgent]
+  python courier.py speak "finished the migration" [--to team] [--urgent]   (voice message; --mention ana, in a group)
   python courier.py read
   python courier.py listen [--once] [--timeout 600] [--inbox]   (waits for messages; one JSON line per message)
   python courier.py status
@@ -40,13 +41,17 @@ def main() -> int:
     e.add_argument("--caption", default="")
     e.add_argument("--as-document", action="store_true", help="photo or video without losing quality")
     e.add_argument("--urgent", action="store_true")
+    s = sub.add_parser("speak", help="sends a voice message: when `reply_with` is voice, or when the person asks for audio")
+    s.add_argument("text", help="up to 1000 characters; it goes to ElevenLabs, an outside service")
+    s.add_argument("--urgent", action="store_true", help="breaks through quiet hours")
+    s.add_argument("--mention", nargs="+", action="extend", default=[], metavar="ALIAS", help="in a group, who to mention right after the audio")
     l = sub.add_parser("clean-received", help="deletes received files older than this many days")
     l.add_argument("--days", type=int, required=True, help="0 deletes all")
     o = sub.add_parser("listen", help="waits for messages for this agent and prints one JSON line per message")
     o.add_argument("--once", action="store_true", help="exits after the first: works as a background job that wakes the session")
     o.add_argument("--timeout", type=float, help="seconds before giving up (default: no limit)")
     o.add_argument("--inbox", action="store_true", help="besides this agent and project, the ones that do not say who they are for")
-    for x in (a, p, e):
+    for x in (a, p, e, s):
         x.add_argument("--to", help="alias of another conversation in contacts.json (default: the owner)")
     sub.add_parser("read", help="new replies")
     sub.add_parser("status", help="courier status")
@@ -62,6 +67,10 @@ def main() -> int:
             r = client.ask(args.text, args.timeout, args.urgent, to=args.to)
             print(r["message"])
             return 0 if r["reply"] is not None else 1
+        if args.command == "speak":
+            r = client.speak(args.text, args.urgent, to=args.to, mention=args.mention)
+            print(r["message"])
+            return 0 if r["sent"] else 1
         if args.command == "send":
             r = client.send_files(args.paths, args.caption, args.as_document, args.urgent, wait=300, to=args.to)
             print(r["message"])
