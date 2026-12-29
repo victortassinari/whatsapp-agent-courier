@@ -87,6 +87,7 @@ primeiro comando quem acha é o seu terminal.
 | `npm run start`, `npm run stop` | liga neste terminal; desliga, e os agentes não religam sozinhos |
 | `npm run groups` | mostra os grupos do segundo número, com o id |
 | `npm run create-group -- <apelido> <projeto> "<nome>"` | cria um grupo só com você e o acrescenta a `contacts.json` |
+| `npm run add-members -- <apelido>` | põe no grupo quem está em `participants` e ainda não entrou |
 | `npm run courier -- <comando>` | notify, ask, send, speak, read e ver o estado pelo terminal |
 | `npm run register`, `npm run unregister` | põe e tira o carteiro dos agentes ([detalhes](docs/agents.md)) |
 | `npm run pair`, `npm run target` | troca o login; confirma um novo número de destino |

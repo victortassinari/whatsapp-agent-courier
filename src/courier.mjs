@@ -9,6 +9,7 @@
  *   node src/courier.mjs --doctor     says whether login, target and conversations are right, without sending anything
  *   node src/courier.mjs --groups     shows the groups the second number is in, with the id for contacts.json
  *   node src/courier.mjs --create-group <alias> <project> <name>   creates a group with only the owner and adds it to contacts.json
+ *   node src/courier.mjs --add-members <alias>   puts in the group whoever is in its participants, in contacts.json
  *   node src/courier.mjs --auto       used by clients when they find the courier stopped
  *   node src/courier.mjs --install [--pair]   used by `npm run setup`: starts, saves the target and, with --pair, asks for the code
  */
@@ -39,7 +40,7 @@ export async function start({ dir, package: pkg, notify: send = notify, say, aut
     return 0;
   }
   if (!auto) fs.rmSync(c.stopped, { force: true });
-  for (const n of ['stop', 'doctor', 'groups', 'create-group']) fs.rmSync(path.join(c.commands, n), { force: true });
+  for (const n of ['stop', 'doctor', 'groups', 'create-group', 'add-members']) fs.rmSync(path.join(c.commands, n), { force: true });
   fs.rmSync(c.code, { force: true });
   log('started', { auto });
   const onCode = codeInFile ? (code) => writeJson(c.code, { code, at: Date.now() }) : null;
@@ -157,6 +158,19 @@ export async function createGroup({ dir, alias, project, name, say = console.log
   return d.saved && d.ownerIn ? 0 : 1;
 }
 
+/** Puts in the group whoever is in its `participants` in `contacts.json` and is not there yet. The number never goes through an argument. */
+export async function addMembers({ dir, alias, say = console.log } = {}) {
+  const c = paths(dir);
+  const d = await request(c, 'add-members', c.membersAdded, JSON.stringify({ alias }));
+  if (!d) return 2;
+  fs.rmSync(c.membersAdded, { force: true });
+  const M = localeFor(readJson(c.config)).courier.addMembers;
+  if (d.refused) { say(M.refused[d.refused]); return 1; }
+  for (const m of d.members) say(`${m.alias}: ${M.results[m.result]}`);
+  if (d.error) say(M.notConfirmed(d.error));
+  return !d.error && d.members.every((m) => ['added', 'already'].includes(m.result)) ? 0 : 1;
+}
+
 /** Reads standard input without hanging: in the terminal, or if nothing arrives in 2 seconds, returns empty. */
 export async function readStdin(maxLength = 200) {
   if (process.stdin.isTTY) return '';
@@ -219,6 +233,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const command = [['--stop', stop], ['--doctor', doctor], ['--groups', groups], ['--pair', pair]].find(([n]) => args.includes(n));
   const g = args.indexOf('--create-group');
   if (g >= 0) process.exitCode = await createGroup({ dir, alias: args[g + 1], project: args[g + 2], name: args[g + 3] });
+  else if (args.includes('--add-members')) process.exitCode = await addMembers({ dir, alias: args[args.indexOf('--add-members') + 1] });
   else if (args.includes('--install')) process.exitCode = await start({ dir, pair: args.includes('--pair'), saveTarget: true, codeInFile: true });
   else if (command) process.exitCode = await command[1]({ dir });
   else if (args.includes('--target')) process.exitCode = await target({ dir, typed: await readStdin() });

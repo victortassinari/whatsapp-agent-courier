@@ -86,6 +86,18 @@ Start with everyone on read.`,
     },
     groupsNone: 'The second number is not in any group.',
     groupsAlias: (alias) => `  (already "${alias}" in contacts.json)`,
+    addMembers: {
+      refused: { group: 'There is no group with this alias in contacts.json.', contacts: 'contacts.json does not open or has an error.' },
+      results: {
+        added: 'added to the group',
+        already: 'already in the group',
+        invite: 'their privacy settings require an invite: send it from the phone of the second number',
+        not_on_whatsapp: 'this number is not on WhatsApp',
+        not_checked: 'the number has not been verified on WhatsApp yet: try again in a minute',
+        refused: 'WhatsApp refused to add this person',
+      },
+      notConfirmed: (code) => `Not everyone was confirmed (${code}). Running it again is safe: whoever is already in stays as is.`,
+    },
     createGroup: {
       refused: (reason) => `Nothing was created: ${reason}.`,
       reasons: {
@@ -365,6 +377,18 @@ Comece com todos em leitura.`,
     },
     groupsNone: 'O segundo número não está em nenhum grupo.',
     groupsAlias: (alias) => `  (já é "${alias}" em contacts.json)`,
+    addMembers: {
+      refused: { group: 'Não há grupo com esse apelido em contacts.json.', contacts: 'O contacts.json não abre ou tem erro.' },
+      results: {
+        added: 'entrou no grupo',
+        already: 'já está no grupo',
+        invite: 'a privacidade dessa pessoa exige convite: mande pelo celular do segundo número',
+        not_on_whatsapp: 'esse número não está no WhatsApp',
+        not_checked: 'o número ainda não foi conferido no WhatsApp: tente de novo em um minuto',
+        refused: 'o WhatsApp recusou pôr essa pessoa',
+      },
+      notConfirmed: (code) => `Nem todos foram confirmados (${code}). Pode rodar de novo: quem já está dentro fica como está.`,
+    },
     createGroup: {
       refused: (reason) => `Nada foi criado: ${reason}.`,
       reasons: {

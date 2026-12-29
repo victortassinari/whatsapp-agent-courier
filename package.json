@@ -18,6 +18,7 @@
     "pair": "node src/start.mjs courier --pair",
     "groups": "node src/start.mjs courier --groups",
     "create-group": "node src/start.mjs courier --create-group",
+    "add-members": "node src/start.mjs courier --add-members",
     "stop": "node src/start.mjs courier --stop",
     "doctor": "node src/start.mjs courier --doctor",
     "update": "node src/update.mjs",

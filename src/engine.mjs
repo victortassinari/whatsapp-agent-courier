@@ -422,6 +422,13 @@ export class Engine {
     return { id: g.id };
   }
 
+  /** Adds people to a group. Returns the server's answer for each address: `200`, or the reason (`403`: their privacy requires an invite). */
+  async addToGroup(id, addresses) {
+    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    const r = await this.#withTimeout(this.socket.groupParticipantsUpdate(id, addresses, 'add'));
+    return addresses.map((_, i) => String(r[i]?.status ?? 'no_answer'));
+  }
+
   /** Numbers of a group's participants; null in place of whoever the server does not give the number for. */
   async participants(id) {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');

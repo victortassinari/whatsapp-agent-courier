@@ -202,6 +202,7 @@ export class Service {
     await this.#attemptAsync('doctor', () => this.#doctorIfAsked());
     await this.#attemptAsync('groups', () => this.#groupsIfAsked());
     await this.#attemptAsync('create_group', () => this.#createGroupIfAsked());
+    await this.#attemptAsync('add_members', () => this.#addMembersIfAsked());
     if (!this.connected) {
       const opening = ['connecting', 'opening'].includes(this.connection.reason) && this.now() - this.started < 60_000;
       this.#attempt('queue', () => this.#markWaiting(opening ? 'connecting' : ['no_login', 'no_contacts'].includes(this.connection.reason) ? this.connection.reason : 'disconnected'));
@@ -352,6 +353,38 @@ export class Service {
     const saved = this.#attempt('save_group', () => saveNewGroup(this.c.contacts, { ...asked, id })) === true;
     const numbers = await this.engine.participants(id).catch(() => []);
     answer({ saved, ownerIn: numbers.some((n) => this.addresses.matches(n, notifyTo) === true) });
+  }
+
+  /**
+   * `npm run add-members`: puts in the group whoever is in its `participants`, in `contacts.json`, and is not there yet. One person per call to
+   * the server, so a refusal is told for that person. The answer has aliases only.
+   */
+  async #addMembersIfAsked() {
+    const file = path.join(this.c.commands, 'add-members');
+    if (!fs.existsSync(file) || !this.connected) return;
+    const { alias } = readJson(file, {}) ?? {};
+    fs.rmSync(file, { force: true });
+    const answer = (r) => writeJson(this.c.membersAdded, { at: this.now(), ...r });
+    const { reason, conversations } = readList(this.c.contacts);
+    const group = conversations?.find((x) => x.alias === alias && x.type === 'group');
+    if (!group) { answer({ refused: reason ? 'contacts' : 'group' }); return; }
+    const members = [];
+    try {
+      const inside = await this.engine.participants(group.id);
+      for (const p of group.participants) {
+        const number = this.addresses.canonical(p.number);
+        if (inside.some((n) => this.addresses.matches(n, p.number) === true)) members.push({ alias: p.alias, result: 'already' });
+        else if (!number) members.push({ alias: p.alias, result: number === null ? 'not_on_whatsapp' : 'not_checked' });
+        else {
+          const [status] = await this.engine.addToGroup(group.id, [addressOf(number)]);
+          members.push({ alias: p.alias, result: { 200: 'added', 409: 'already', 403: 'invite' }[status] ?? 'refused' });
+        }
+      }
+      answer({ members });
+    } catch (e) {
+      this.log('members_not_confirmed', { code: errorCode(e) });
+      answer({ members, error: errorCode(e) });
+    }
   }
 
   // ---------------------------------------------------------------- queue
