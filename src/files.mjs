@@ -45,6 +45,8 @@ export function paths(dir = defaultDir()) {
     seen: path.join(dir, 'seen.json'),
     // The answer to `npm run groups`, deleted as soon as it is shown.
     groups: path.join(dir, 'groups.json'),
+    // The answer to `npm run create-group`, deleted as soon as it is read.
+    groupCreated: path.join(dir, 'group-created.json'),
     contacts: path.join(dir, 'contacts.json'),
     stopped: path.join(dir, 'stopped-by-owner'),
     diagnosis: path.join(dir, 'diagnosis.json'),

@@ -17,6 +17,7 @@ diagnosis.json
 seen.json
 counter.json
 groups.json
+group-created.json
 session/
 session-*/
 received/

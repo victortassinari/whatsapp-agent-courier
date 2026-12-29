@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { paths, writeJson, readJson } from '../src/files.mjs';
-import { doctor, stop, target, groups, readDiagnosis, start, pair } from '../src/courier.mjs';
+import { doctor, stop, target, groups, createGroup, readDiagnosis, start, pair } from '../src/courier.mjs';
 import { cleanNumber } from '../src/contacts.mjs';
 import { openSession, setAsideOldSession } from '../src/session.mjs';
 import { deleteDir, ACCOUNT, OWNER, writeContacts, writePairing, buildCourier, newDir } from './helpers.mjs';
@@ -187,6 +187,38 @@ test('number: only with + and the country code; commands without the number chan
   assert.deepEqual([await target({ dir }), await target({ dir, typed: 'xx' }), await target({ dir, typed: '(200) 000-0000' }), await pair({ dir })], [2, 2, 2, 2]);
   assert.ok(fs.existsSync(c.pairing) && !fs.existsSync(c.session));
   assert.deepEqual([await doctor({ dir }), await groups({ dir })], [2, 2], 'when off, there is nobody to ask');
+  deleteDir(dir);
+});
+
+test('create group: only with the owner, goes into contacts.json and a bad request creates nothing', async () => {
+  const dir = newDir();
+  const c = paths(dir);
+  writeContacts(c, { owner_alias: 'rita', conversations: { team: { type: 'group', id: '12345-1@g.us', project: 'demo', participants: [] } } });
+  writePairing(c);
+  const zap = new FakeWhatsapp();
+  const running = pair({ dir, package: zap.package, notify: async () => true, say: (t) => { if (t.startsWith('Code')) setTimeout(() => zap.pair(), 20); }, step: 20 });
+  while (readJson(c.state)?.connection?.status !== 'connected') await new Promise((r) => setTimeout(r, 20));
+  const said = [];
+  const ask = (alias, project = 'demo', name = 'Cargo') => createGroup({ dir, alias, project, name, say: (t) => said.push(t) });
+  assert.deepEqual([await ask('team'), await ask('rita'), await ask('owner'), await ask('X y'), await ask('new', ''), await ask('new', 'demo', ' ')], [1, 1, 1, 1, 1, 1]);
+  assert.equal(zap.groups.size, 0, 'a bad request creates no group');
+  assert.ok(said.every((t) => t.startsWith('Nothing was created: ')), said.join('\n'));
+  assert.equal(await ask('cargo'), 0);
+  const { notify_to: owner, conversations } = readJson(c.contacts);
+  assert.deepEqual(Object.keys(conversations), ['team', 'cargo'], 'the rest of the file stays');
+  assert.deepEqual(conversations.cargo, { type: 'group', name: 'Cargo', id: [...zap.groups.keys()][0], project: 'demo', participants: [{ alias: 'rita', number: owner, role: 'owner' }] });
+  assert.ok(!fs.existsSync(c.groupCreated) && !fs.existsSync(path.join(c.commands, 'create-group')));
+  zap.inviteOnly = true;
+  assert.equal(await ask('other'), 1, 'created, but the owner stayed out');
+  assert.match(said.at(-1), /require an invite/);
+  zap.failCreate = true;
+  assert.equal(await ask('third'), 1);
+  assert.match(said.at(-1), /not confirmed/);
+  assert.ok(!('third' in readJson(c.contacts).conversations));
+  assert.equal(zap.groups.size, 2, 'one request, one group');
+  assert.equal(await stop({ dir, say: () => {} }), 0);
+  assert.equal(await running, 0);
+  assert.equal(zap.sent.length, 0);
   deleteDir(dir);
 });
 

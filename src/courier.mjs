@@ -8,6 +8,7 @@
  *   node src/courier.mjs --stop       asks it to stop and waits for the connection to close
  *   node src/courier.mjs --doctor     says whether login, target and conversations are right, without sending anything
  *   node src/courier.mjs --groups     shows the groups the second number is in, with the id for contacts.json
+ *   node src/courier.mjs --create-group <alias> <project> <name>   creates a group with only the owner and adds it to contacts.json
  *   node src/courier.mjs --auto       used by clients when they find the courier stopped
  *   node src/courier.mjs --install [--pair]   used by `npm run setup`: starts, saves the target and, with --pair, asks for the code
  */
@@ -38,7 +39,7 @@ export async function start({ dir, package: pkg, notify: send = notify, say, aut
     return 0;
   }
   if (!auto) fs.rmSync(c.stopped, { force: true });
-  for (const n of ['stop', 'doctor', 'groups']) fs.rmSync(path.join(c.commands, n), { force: true });
+  for (const n of ['stop', 'doctor', 'groups', 'create-group']) fs.rmSync(path.join(c.commands, n), { force: true });
   fs.rmSync(c.code, { force: true });
   log('started', { auto });
   const onCode = codeInFile ? (code) => writeJson(c.code, { code, at: Date.now() }) : null;
@@ -80,7 +81,7 @@ export async function stop({ dir, final = true, say = console.log } = {}) {
 }
 
 /** Leaves a request for the running courier and waits for the answer, which is the newest answer file after the request. */
-export async function request(c, command, reply) {
+export async function request(c, command, reply, body = '') {
   const L = localeFor(readJson(c.config));
   const owner = readJson(c.lock)?.pid;
   if (!owner || !isAlive(owner)) {
@@ -89,7 +90,9 @@ export async function request(c, command, reply) {
   }
   const asked = Date.now();
   const file = path.join(c.commands, command);
-  fs.writeFileSync(file, '');
+  // Through a rename: the courier never reads half a request.
+  fs.writeFileSync(`${file}.tmp`, body);
+  fs.renameSync(`${file}.tmp`, file);
   for (let i = 0; i < 180; i++) {
     await new Promise((r) => setTimeout(r, 500));
     const d = readJson(reply);
@@ -138,6 +141,20 @@ export async function groups({ dir, say = console.log } = {}) {
   if (!d.groups.length) say(L.courier.groupsNone);
   for (const g of d.groups) say(`${g.id}  ${g.name}${g.alias ? L.courier.groupsAlias(g.alias) : ''}`);
   return 0;
+}
+
+/** Creates a group with only the second number and the owner, and adds it to `contacts.json`. */
+export async function createGroup({ dir, alias, project, name, say = console.log } = {}) {
+  const c = paths(dir);
+  const d = await request(c, 'create-group', c.groupCreated, JSON.stringify({ alias, project, name }));
+  if (!d) return 2;
+  fs.rmSync(c.groupCreated, { force: true });
+  const G = localeFor(readJson(c.config)).courier.createGroup;
+  if (d.refused) { say(G.refused(G.reasons[d.refused])); return 1; }
+  if (d.error) { say(G.notConfirmed(d.error)); return 1; }
+  say(d.saved ? G.saved(alias) : G.notSaved);
+  if (!d.ownerIn) say(G.ownerOut);
+  return d.saved && d.ownerIn ? 0 : 1;
 }
 
 /** Reads standard input without hanging: in the terminal, or if nothing arrives in 2 seconds, returns empty. */
@@ -200,7 +217,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const i = args.indexOf('--dir');
   const dir = i >= 0 ? args[i + 1] : undefined;
   const command = [['--stop', stop], ['--doctor', doctor], ['--groups', groups], ['--pair', pair]].find(([n]) => args.includes(n));
-  if (args.includes('--install')) process.exitCode = await start({ dir, pair: args.includes('--pair'), saveTarget: true, codeInFile: true });
+  const g = args.indexOf('--create-group');
+  if (g >= 0) process.exitCode = await createGroup({ dir, alias: args[g + 1], project: args[g + 2], name: args[g + 3] });
+  else if (args.includes('--install')) process.exitCode = await start({ dir, pair: args.includes('--pair'), saveTarget: true, codeInFile: true });
   else if (command) process.exitCode = await command[1]({ dir });
   else if (args.includes('--target')) process.exitCode = await target({ dir, typed: await readStdin() });
   else process.exitCode = await start({ dir, auto: args.includes('--auto') });

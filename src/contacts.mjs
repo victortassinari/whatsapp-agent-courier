@@ -135,5 +135,23 @@ export function saveConversation(file, alias, conversation) {
   return null;
 }
 
+/** Says what prevents a new group from being saved under this alias (`alias`, `alias_taken`, `name`, `project` or `contacts`), or null. */
+export function checkNewGroup(file, { alias, name, project } = {}) {
+  const c = readWithStatus(file, 20).data;
+  if (!isObject(c) || !cleanNumber(c.notify_to) || !isObject(c.conversations ?? {})) return 'contacts';
+  if (!isAlias(alias) || alias === DEFAULT_OWNER || alias === ownerAlias(c)) return 'alias';
+  if (Object.hasOwn(c.conversations ?? {}, alias)) return 'alias_taken';
+  if (typeof name !== 'string' || !name.trim() || name.length > 100) return 'name';
+  return typeof project === 'string' && project.trim() ? null : 'project';
+}
+
+/** Adds a new group that has only the owner. Returns false, untouched, if it cannot: the alias may have been taken in the meantime. */
+export function saveNewGroup(file, { alias, name, project, id }) {
+  if (checkNewGroup(file, { alias, name, project })) return false;
+  const c = readWithStatus(file, 20).data;
+  const participants = [{ alias: ownerAlias(c), number: c.notify_to, role: 'owner' }];
+  return saveConversation(file, alias, { type: 'group', name, id, project, participants }) === null;
+}
+
 /** Salted digest, to notice that the target changed without repeating the number in another file. */
 export const numberDigest = (salt, number) => createHash('sha256').update(`${salt}|target|${number}`).digest('hex');
