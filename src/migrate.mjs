@@ -447,6 +447,28 @@ function copyTree(from, to) {
   }
 }
 
+/**
+ * What each listener already received. The key of a listener is a digest that starts with a word, and the word changed with the language: a mark
+ * copied under the old key would be ignored, and messages already answered would arrive again as new requests.
+ */
+export function copyReadMarks(from, to) {
+  const keys = new Map();
+  for (const e of listFiles(from.listeners)) {
+    const o = e.isFile() && e.name.endsWith('.json') ? readJson(path.join(from.listeners, e.name), null) : null;
+    if (!o || typeof o !== 'object') continue;
+    const seed = o.recepcao === true ? 'listen|inbox' : `listen|${o.agente ?? ''}|${o.projeto ?? ''}`;
+    const key = createHash('sha256').update(seed).digest('hex').slice(0, 16);
+    keys.set(e.name.slice(0, -5), key);
+    // Heartbeat zero: nobody is listening in the new folder yet.
+    writeJson(path.join(to.listeners, `${key}.json`), { agent: o.agente ?? '', project: o.projeto ?? '', inbox: o.recepcao === true, instance: o.instancia ?? '', heartbeat: 0 });
+  }
+  for (const e of listFiles(from.read)) {
+    if (!e.isFile()) continue;
+    const [reader, ...rest] = e.name.split('.');
+    copyFile(path.join(from.read, e.name), path.join(to.read, [keys.get(reader) ?? reader, ...rest].join('.')));
+  }
+}
+
 /** In the folder still being written. It says the folder is ours and may be started over. */
 const UNFINISHED = 'migration-unfinished';
 
@@ -622,8 +644,7 @@ function copyAll(source, c, contacts, existingConfig, now) {
     if (e.name.endsWith('.parte.tmp')) { copyFile(path.join(old('chegadas'), e.name), path.join(c.incoming, e.name.replace(/\.parte\.tmp$/, '.part.tmp'))); continue; }
     if (e.name.endsWith('.json')) writeJson(path.join(c.incoming, e.name), convertIncoming(readJson(path.join(old('chegadas'), e.name), null)));
   }
-  if (fs.existsSync(old('lidas'))) copyTree(old('lidas'), c.read);
-  if (fs.existsSync(old('ouvintes'))) copyTree(old('ouvintes'), c.listeners);
+  copyReadMarks({ read: old('lidas'), listeners: old('ouvintes') }, c);
 
   return !!pairing;
 }

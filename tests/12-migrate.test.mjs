@@ -8,7 +8,7 @@ import { afterEach, test } from 'node:test';
 import { paths, readJson, writeJson } from '../src/files.mjs';
 import { numberDigest, readList } from '../src/contacts.mjs';
 import { migrate, findLegacyDir } from '../src/migrate.mjs';
-import { ROOT } from '../src/python.mjs';
+import { ROOT, findPython } from '../src/python.mjs';
 import { newDir, deleteDir } from './helpers.mjs';
 
 const OWNER = '5511900000000';
@@ -200,6 +200,29 @@ test('copies a fictional old folder to the new contract without deleting or chan
   // the old folder is untouched
   assert.equal(fs.readFileSync(path.join(oldDir, 'contatos.json'), 'utf8'), before);
   assert.equal(fs.existsSync(path.join(oldDir, 'sessao', 'login.db')), true);
+});
+
+test('a message already delivered to a listener stays delivered: the marks follow the new key of each listener', (t) => {
+  oldData();
+  const key = (seed) => createHash('sha256').update(seed).digest('hex').slice(0, 16);
+  const [project, inbox, session] = [key('escuta|Claude Ação|demo'), key('escuta|recepcao'), key('Codex|demo')];
+  for (const d of ['ouvintes', 'lidas']) fs.mkdirSync(path.join(oldDir, d));
+  writeJson(path.join(oldDir, 'ouvintes', `${project}.json`), { agente: 'Claude Ação', projeto: 'demo', recepcao: false, instancia: 'aa', batida: Date.now() });
+  writeJson(path.join(oldDir, 'ouvintes', `${inbox}.json`), { agente: 'Claude Ação', projeto: 'demo', recepcao: true, instancia: 'aa', batida: Date.now() });
+  for (const r of [project, inbox]) writeJson(path.join(oldDir, 'lidas', `${r}.1700000000001-9999aaaa.json`), 1);
+  writeJson(path.join(oldDir, 'lidas', `${session}.json`), ['1700000000001-9999aaaa']);
+  migrate({ from: oldDir, to: newDirPath });
+  const c = paths(newDirPath);
+  const [newProject, newInbox] = [key('listen|Claude Ação|demo'), key('listen|inbox')];
+  assert.deepEqual(fs.readdirSync(c.read).sort(), [`${newProject}.1700000000001-9999aaaa.json`, `${newInbox}.1700000000001-9999aaaa.json`, `${session}.json`].sort());
+  assert.deepEqual(fs.readdirSync(c.listeners).sort(), [`${newProject}.json`, `${newInbox}.json`].sort());
+  assert.deepEqual(readJson(path.join(c.listeners, `${newInbox}.json`)), { agent: 'Claude Ação', project: 'demo', inbox: true, instance: 'aa', heartbeat: 0 });
+  // The keys above have to be the ones the client computes.
+  const python = findPython();
+  if (!python) return t.diagnostic('no Python here: keys not compared with the client');
+  const r = spawnSync(python.command[0], [...python.command.slice(1), '-c',
+    "import core; c = core.Client('Claude A\\u00e7\\u00e3o', 'demo'); print(c._listen_reader(False), c._listen_reader(True))"], { cwd: path.join(ROOT, 'client'), encoding: 'utf8' });
+  assert.equal(r.stdout.trim(), `${newProject} ${newInbox}`, r.stderr);
 });
 
 test('refuses a live old courier and an occupied destination; CLI warns not to run both folders', () => {
