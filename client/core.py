@@ -507,7 +507,10 @@ class Client:
         if strangers:
             raise CourierError(f"Not known in this group: {', '.join(dict.fromkeys(strangers))}. Can be mentioned: {', '.join(known) or 'nobody'}. "
                                "Nothing was sent.")
-        return list(dict.fromkeys(asked))
+        people = list(dict.fromkeys(asked))
+        if len(people) > voice.MAX_MENTIONS:
+            raise CourierError(f"{len(people)} people to mention; the maximum per audio is {voice.MAX_MENTIONS}. Nothing was sent.")
+        return people
 
     def _already_spoken(self, spoken: str, recipient: dict[str, str], config: dict[str, Any], mention: list[str] | None = None) -> str | None:
         """Id of an equal and recent audio, by the same calculation as `repeatKey` in src/rules.mjs. It is only to avoid paying again:

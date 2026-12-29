@@ -9,6 +9,8 @@ Optional, and off until you add a key. With it, the agent uses `speak` to send a
 
 ## Turning it on
 
+The names of the ElevenLabs menus below may change.
+
 1. In ElevenLabs, under **Developers > API Keys**, create a key only for this: restricted, with only **Text to Speech** allowed, and with a monthly credit
    limit. If it leaks, that is all it can spend.
 2. Copy `voice.env.example` to the data folder (`~/.whatsapp-agent-courier`) with the name `voice.env`, and fill it in there, never in the repository. The
@@ -39,9 +41,9 @@ the answer as text: nobody is left without one.
 
 ## Price
 
-ElevenLabs charges per character, and the values are in its [API prices](https://elevenlabs.io/pricing/api). The default model costs half as much per
-character as the others. In one real call, 171 characters cost 38 credits. Each audio adds a line to `voice-usage.json`, in the data folder, with only the
-date, characters, model and credits, and `status` shows the total of the month.
+ElevenLabs charges per character, and the values are in its [API prices](https://elevenlabs.io/pricing/api). They depend on the
+model and may change. As a reference, in the one call we measured, with the default model, 171 characters cost 38 credits. Each audio adds a line to
+`voice-usage.json`, in the data folder, with only the date, characters, model and credits, and `status` shows the total of the month.
 
 Before paying, the client checks secrets, target, length, mentions, repetition, and whether the courier is running. The courier checks it all again, with
 the same quiet hours and interval as text. During quiet hours the audio is generated right away and waits in the queue.
@@ -53,7 +55,7 @@ the same quiet hours and interval as text. During quiet hours the audio is gener
   goes right after it with the agent, the project, the tag and "Voice message above, with a computer-generated voice.", so that nobody mistakes it for the
   person who owns the account. Quoting either one works. If the signature fails, the courier tries again without repeating the audio. It counts as one
   more message in the daily limit.
-- **Mentioning someone**, only in a group: `--mention ana` (or more aliases, or `@ana` in the text) mentions the person in that signature. An alias that is
+- **Mentioning someone**, only in a group: `--mention ana` (or more aliases, up to 20, or `@ana` in the text) mentions the person in that signature. An alias that is
   not in `participants` is refused before the audio is generated.
 - The audio goes without the drawing of the sound wave, which would need one more package.
 

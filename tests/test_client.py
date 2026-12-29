@@ -862,6 +862,16 @@ class Voice(Base):
             self.assertIn("Only in a group can someone be mentioned", self.refusal(to=to, mention=["ana"]))
         self.assertEqual(VoiceService.requests, [])
 
+    def test_at_most_twenty_mentions_checked_before_paying(self) -> None:
+        c = self.courier()
+        people = [f"p{i}" for i in range(21)]
+        c.conversations = [{"alias": "team", "type": "group", "project": "demo", "participants": people}]
+        time.sleep(0.5)
+        self.assertIn("the maximum per audio is 20", self.refusal("Hi, @p20.", to="team", mention=people[:20]))
+        self.assertEqual(VoiceService.requests, [])
+        self.assertTrue(self.client().speak("Hi, @p0.", to="team", mention=people[:20])["sent"], "a repeated one counts once")
+        self.assertEqual(c.requests[-1]["mention"], people[:20])
+
     def test_at_sign_outside_a_group_only_loses_the_at_sign(self) -> None:
         c = self.group()
         self.assertTrue(self.client().speak("I talked to @ana.")["sent"])

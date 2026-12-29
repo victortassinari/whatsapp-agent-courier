@@ -436,7 +436,8 @@ export class Service {
       return;
     }
     if (receipt) return;
-    const noFilter = !item.to && !config.filterOwnerSecrets;
+    // Spoken text went through an outside service: there the filter is never off.
+    const noFilter = !item.to && !config.filterOwnerSecrets && item.type !== 'voice';
     const secret = findSecret(`${item.agent} ${item.project}\n${item.text}`, { noFilter });
     if (secret) {
       this.#finish(item, 'refused', { reason: `secret: ${secret}` });
