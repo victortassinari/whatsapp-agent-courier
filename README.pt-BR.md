@@ -132,7 +132,7 @@ Leia também [SECURITY.md](SECURITY.md) e os [riscos conhecidos](docs/reference.
 
 | Padrão | Valor |
 | --- | --- |
-| mensagens por dia | 40, mais 10 urgentes |
+| mensagens por dia | sem limite; defina `dailyLimit` para ter um |
 | intervalo entre elas | 20 segundos |
 | silêncio | das 22:00 às 07:00; só o urgente passa |
 | mesmo texto repetido em 30 minutos | não é mandado de novo |

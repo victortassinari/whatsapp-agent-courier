@@ -8,7 +8,8 @@ import { locale } from './locales.mjs';
 /** Defaults. The `config.json` in the data folder can change any of them. */
 export const DEFAULT_CONFIG = {
   minIntervalSeconds: 20,
-  dailyLimit: 40,
+  /** Messages per day. null: no limit. */
+  dailyLimit: null,
   /** How many urgent notices still go through after the limit. */
   urgentReserve: 10,
   quietHours: { start: '22:00', end: '07:00' },
@@ -36,7 +37,7 @@ export function readConfig(raw) {
   const s = b.quietHours === null ? null : { ...p.quietHours, ...b.quietHours };
   return {
     minIntervalSeconds: numberIn(b.minIntervalSeconds, p.minIntervalSeconds, 10, 3600),
-    dailyLimit: numberIn(b.dailyLimit, p.dailyLimit, 1, 150),
+    dailyLimit: numberIn(b.dailyLimit, p.dailyLimit, 1, Infinity),
     urgentReserve: numberIn(b.urgentReserve, p.urgentReserve, 0, 30),
     quietHours: s && TIME.test(s.start) && TIME.test(s.end) ? { start: s.start, end: s.end } : (s && p.quietHours),
     repeatMinutes: numberIn(b.repeatMinutes, p.repeatMinutes, 0, 1440),
@@ -80,7 +81,7 @@ export function counterOfDay(counter, now = new Date()) {
 /** Can it send now? Returns null if it can, or the reason for waiting. */
 export function waitReason(item, { config, counter, now = new Date() }) {
   const c = counterOfDay(counter, now);
-  const limit = config.dailyLimit + (item.urgent ? config.urgentReserve : 0);
+  const limit = config.dailyLimit === null ? Infinity : config.dailyLimit + (item.urgent ? config.urgentReserve : 0);
   if (c.sent >= limit) return 'daily_limit';
   if (!item.urgent && inQuietHours(config.quietHours, now)) return 'quiet_hours';
   // Files of the same request go out almost together, as a person would; the limit counts each one.
