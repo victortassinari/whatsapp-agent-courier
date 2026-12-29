@@ -133,7 +133,7 @@ Also read [SECURITY.md](SECURITY.md) and the [known risks](docs/reference.md#ris
 
 | Default | Value |
 | --- | --- |
-| messages per day | 40, plus 10 urgent |
+| messages per day | no limit; set `dailyLimit` to have one |
 | gap between them | 20 seconds |
 | quiet hours | 22:00 to 07:00; only urgent passes |
 | same text repeated within 30 minutes | not sent again |

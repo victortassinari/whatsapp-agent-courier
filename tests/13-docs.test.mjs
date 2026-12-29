@@ -50,7 +50,7 @@ test('documents: every setup step exists', () => {
 
 test('reference: config.json shows every setting, with the default values', () => {
   const blocks = [...read('docs/reference.md').matchAll(/```json\n([\s\S]*?)```/g)].map((m) => JSON.parse(m[1]));
-  const { files, ...shown } = blocks.find((b) => b.dailyLimit);
+  const { files, ...shown } = blocks.find((b) => 'dailyLimit' in b);
   assert.deepEqual(shown, DEFAULT_CONFIG);
   const { limits } = JSON.parse(read('shared/files.json'));
   assert.deepEqual(files, Object.fromEntries(Object.entries(limits).map(([k, v]) => [k, v.default])));

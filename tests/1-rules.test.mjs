@@ -42,9 +42,14 @@ test('interval, cap, quiet hours and urgent', () => {
 
 test('bad configuration falls back to default or the safe limit', () => {
   const r = readConfig({ minIntervalSeconds: 0, dailyLimit: 9999, quietHours: { start: 'x' } });
-  assert.deepEqual([r.minIntervalSeconds, r.dailyLimit, r.quietHours.start], [10, 150, '22:00']);
+  assert.deepEqual([r.minIntervalSeconds, r.dailyLimit, r.quietHours.start], [10, 9999, '22:00']);
   assert.equal(readConfig({ quietHours: null }).quietHours, null);
-  assert.equal(readConfig('garbage').dailyLimit, 40);
+  assert.equal(readConfig('garbage').dailyLimit, null);
+});
+
+test('without a configured cap, the count of the day does not hold sending', () => {
+  const counter = { day: localDay(as(12)), sent: 100000, lastSent: 0 };
+  assert.equal(waitReason({}, { config: readConfig({}), counter, now: as(12) }), null);
 });
 
 test('malformed request is refused and valid ones are cleaned', () => {

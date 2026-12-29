@@ -69,6 +69,7 @@ test('disk failure in one part of the cycle does not take down the rest', async 
 });
 
 test('a counter that does not open does not become zero: holds sending instead of breaking the cap', async (t) => {
+  writeJson(c.config, { dailyLimit: 40 });
   writeJson(c.counter, { day: '2026-06-10', sent: 999, lastSent: 0 });
   const p = request(c, 'above the cap', { created: x.clock });
   const m = holdFile(t, 'readFileSync', (a) => a === c.counter);

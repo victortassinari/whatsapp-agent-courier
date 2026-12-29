@@ -103,7 +103,7 @@ This instruction guides the agent; it is not a technical fence. What limits what
 ## Files, photos, videos and audio
 
 **Sending.** JPG, PNG, WEBP, MP4, MOV, 3GP and M4V go as media; the rest, as documents. `as_document` sends the image without losing quality. If one of
-the batch is refused, none goes out. Each file counts in the daily cap.
+the batch is refused, none goes out. Each file counts in the daily cap, if there is one.
 
 Refused in any conversation: `.env`, `.pem`, `.key`, `id_rsa`, `credentials` and look-alikes; the password files of the browsers; credential folders
 (`.ssh`, `.aws` and others); the courier's data folder; and text files that look like a secret or a CPF. **PDF, Office, ZIP and images have no content
@@ -132,7 +132,7 @@ Create `config.json` in the data folder with only what you want to change. It ta
 ```json
 {
   "minIntervalSeconds": 20,
-  "dailyLimit": 40,
+  "dailyLimit": null,
   "urgentReserve": 10,
   "quietHours": { "start": "22:00", "end": "07:00" },
   "repeatMinutes": 30,
@@ -147,11 +147,12 @@ Create `config.json` in the data folder with only what you want to change. It ta
 ```
 
 - `language`: texts people read, `en` (default) or `pt-BR`. Messages and errors for agents are always in English.
-- Urgent passes the quiet hours and has a reserve beyond the cap, but it respects the interval. `"quietHours": null` turns quiet hours off.
+- `dailyLimit`: `null` is no limit, the default. With a number, the courier stops when it gets there and goes on the next day.
+- Urgent passes the quiet hours and has a reserve beyond the cap, if there is one, but it respects the interval. `"quietHours": null` turns quiet hours off.
 - `react`: the 👍 after delivering the message. If a file was missing, it does not react.
 - `filterOwnerSecrets: false` turns the secret filter off **only in the owner's conversation**. What passes stays in the WhatsApp history of the two
   numbers. In the other conversations the filter never turns off, and credential files are always refused.
-- The interval never goes below 10 seconds and the cap never goes above 150, even if the file asks for it.
+- The interval never goes below 10 seconds, even if the file asks for it.
 - `maxLength`: the longest text of one message, in characters, up to 3000. A longer one is refused.
 - A notice stuck in the queue for more than `expireHours` is dropped, with a receipt.
 
