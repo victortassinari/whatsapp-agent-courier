@@ -3,8 +3,8 @@
 [Português](README.pt-BR.md)
 
 Your coding agents message you on WhatsApp when they finish or get stuck, and they read your reply. It works with Claude Code, Codex, opencode, Grok,
-Antigravity and Qwen Code, on Windows, Linux and WSL. It runs on your computer, with no third-party server in the middle. On macOS, only the automated
-checks on GitHub test it: nobody has used it there with a real WhatsApp account.
+Antigravity and Qwen Code, on Windows, Linux and WSL. It runs on your computer, with no third-party server in the middle. It is written to run on
+macOS too, but it has not been tested there yet.
 
 > **Unofficial.** This project has no link to Meta or to WhatsApp. It uses the WhatsApp Web protocol through an open package, which the WhatsApp terms do
 > not provide for: **the sending account may be restricted or banned.** It is for your own notices, in low volume, to you and a few people who accepted to

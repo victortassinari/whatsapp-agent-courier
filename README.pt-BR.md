@@ -3,8 +3,8 @@
 [English](README.md)
 
 Seus agentes de código avisam você pelo WhatsApp quando terminam ou travam, e leem a sua resposta. Funciona com Claude Code, Codex, opencode, Grok,
-Antigravity e Qwen Code, no Windows, Linux e WSL. Roda no seu computador, sem servidor de terceiros no meio. No macOS, só a verificação automática do
-GitHub o testa: ninguém o usou lá com o WhatsApp de verdade.
+Antigravity e Qwen Code, no Windows, Linux e WSL. Roda no seu computador, sem servidor de terceiros no meio. Foi escrito para rodar
+também no macOS, mas ainda não foi testado lá.
 
 > **Não oficial.** Este projeto não tem ligação com a Meta nem com o WhatsApp. Ele usa o protocolo do WhatsApp Web por um pacote aberto, o que os termos
 > do WhatsApp não preveem: **a conta que envia pode ser restringida ou banida.** Serve para avisos seus, em baixo volume, para você e poucas pessoas que
