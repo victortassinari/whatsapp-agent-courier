@@ -1,0 +1,167 @@
+# WhatsApp Agent Courier
+
+[English](README.md)
+
+Seus agentes de código avisam você pelo WhatsApp quando terminam ou travam, e leem a sua resposta. Funciona com Claude Code, Codex, opencode, Grok,
+Antigravity e Qwen Code, no Windows, Linux e WSL. Roda no seu computador, sem servidor de terceiros no meio. No macOS, só a verificação automática do
+GitHub o testa: ninguém o usou lá com o WhatsApp de verdade.
+
+> **Não oficial.** Este projeto não tem ligação com a Meta nem com o WhatsApp. Ele usa o protocolo do WhatsApp Web por um pacote aberto, o que os termos
+> do WhatsApp não preveem: **a conta que envia pode ser restringida ou banida.** Serve para avisos seus, em baixo volume, para você e poucas pessoas que
+> aceitaram receber. Nunca para disparo em massa, propaganda ou contato com quem não pediu.
+
+## Como fica
+
+```text
+[Claude Code · my-shop] #k7mn
+A migração passou nos testes. Publico agora (A) ou espero segunda (B)?
+Responda por aqui. Se houver outra pergunta aberta, comece com #k7mn
+
+                                                              B, e me lembra na segunda  👍
+```
+
+O agente recebe "B, e me lembra na segunda", com a prova de que foi você quem escreveu, e continua o trabalho. Dá também para:
+
+- pedir "fique escutando o meu WhatsApp" e mandar trabalho do celular;
+- receber prints, vídeos e PDFs, e mandar fotos, documentos e áudios;
+- pôr o carteiro num grupo, com uma permissão para cada pessoa.
+
+## Instalar
+
+Você precisa de [Node 22.16 ou mais novo](https://nodejs.org/), [Python 3.10 ou mais novo](https://www.python.org/downloads/) e **um segundo número de
+WhatsApp**, só para enviar. Um chip pré-pago serve.
+
+```bash
+git clone https://github.com/victortassinari/whatsapp-agent-courier.git
+cd whatsapp-agent-courier
+npm ci
+npm run setup
+```
+
+O último comando conduz o resto: pergunta os dois números, mostra um código de 8 caracteres para você digitar no celular do segundo número, manda uma
+mensagem de teste, ajuda a cadastrar grupos e registra o carteiro nos agentes que encontrar. Rodar de novo não estraga nada: o que está pronto é mantido.
+
+**Escreva todo número com `+` e o código do país**, como `+55 11 90000-0000` ou `+1 200 000-0000`. O carteiro nunca adivinha o país: ele mostra como
+entendeu cada número e só grava depois que você confirma. Um número errado daria a um estranho a sua autoridade sobre os agentes.
+
+**Por que um segundo número?** Mensagem para você mesmo não toca o celular. O carteiro teria acesso a todas as suas conversas. E, se o WhatsApp
+restringir a conta, que não seja a sua.
+
+**Usa WSL?** Clone na sua pasta do Windows e instale pelo Windows. Depois, no WSL, só registre os agentes de lá, na mesma pasta por `/mnt/c`:
+`python3 client/register.py --skill`.
+
+**Um agente vai instalar para você?** Peça a ele para ler [docs/install-with-agent.md](docs/install-with-agent.md).
+
+**Já usava a versão anterior, chamada aviso-whatsapp?** O login e a lista são aproveitados: veja [docs/migrate.md](docs/migrate.md).
+
+## Usar
+
+Abra uma sessão nova do agente e peça: "me avise no WhatsApp quando terminar". No celular:
+
+- **Uma pergunta aberta:** basta responder. **Mais de uma:** comece com a marca (`#k7mn sim`) ou responda citando a mensagem.
+- **Falar com um agente que não perguntou nada:** comece com o nome do projeto ou do agente: `my-shop: pode publicar`.
+- O 👍 quer dizer "chegou inteira", não "o agente já leu".
+
+Pelo terminal é igual:
+
+```bash
+npm run courier -- notify "terminei a migração"
+npm run courier -- ask "sigo com a opção B?" --timeout 600
+npm run courier -- send tela.png --caption "como ficou"
+```
+
+De outra pasta: `npm --prefix <pasta do carteiro> run courier -- ...`. Sem o npm: `python client/courier.py ...` no Windows e `python3 client/courier.py ...`
+no macOS, no Linux e no WSL. Para um agente ficar escutando, use sempre esta segunda forma, com `listen`: aberto pelo npm, o ouvinte não perceberia que o
+agente fechou.
+
+**No Windows, use o PowerShell ou o Git Bash, não o cmd.exe, dentro de repositórios de terceiros.** O cmd.exe roda um programa plantado na pasta atual
+antes do verdadeiro: um `python.exe` ou um `npm.cmd` dentro de um repositório clonado rodaria no lugar. O carteiro nunca abre programa só pelo nome, mas o
+primeiro comando quem acha é o seu terminal.
+
+| Comando | O que faz |
+| --- | --- |
+| `npm run setup` | instalação conduzida; também confere o que falta |
+| `npm run doctor` | diz se login, destino e conversas estão certos, sem enviar nada |
+| `npm run start`, `npm run stop` | liga neste terminal; desliga, e os agentes não religam sozinhos |
+| `npm run groups` | mostra os grupos do segundo número, com o id |
+| `npm run courier -- <comando>` | notify, ask, send, read e ver o estado pelo terminal |
+| `npm run register`, `npm run unregister` | põe e tira o carteiro dos agentes ([detalhes](docs/agents.md)) |
+| `npm run pair`, `npm run target` | troca o login; confirma um novo número de destino |
+| `npm run update` | atualiza o pacote que fala com o WhatsApp, testa e volta atrás se falhar |
+| `npm run migrate` | copia uma pasta de dados antiga para o contrato novo, sem mexer na pasta antiga |
+
+Para o agente saber quando avisar e quando não, instale a [skill](skill/README.md) (`npm run register -- --skill`) ou copie um dos
+[trechos prontos](snippets/README.md). O manual completo está em [docs/reference.md](docs/reference.md).
+
+## Como funciona
+
+```mermaid
+flowchart LR
+  A["Agentes de código<br/>(Windows, Linux, WSL ou macOS)"] -- "MCP ou terminal" --> C["Cliente em Python"]
+  C -- "arquivos na pasta de dados" --> K["Carteiro em Node<br/>fila, limites, permissões, filtro"]
+  K -- "arquivos na pasta de dados" --> C
+  K <-- "conexão do segundo número" --> W["Servidor do WhatsApp"]
+  W <--> V["Seu celular"]
+  W <--> G["Grupos e pessoas<br/>da sua lista"]
+```
+
+O carteiro fica conectado como um aparelho do segundo número, sem navegador, pelo pacote [baileys](https://github.com/WhiskeySockets/Baileys). Os agentes
+falam com ele por arquivos: não há porta de rede aberta. Se ele estiver parado, o primeiro aviso o liga. O agente só diz "Sent" (enviado) depois que o
+servidor do WhatsApp confirma.
+
+## Segurança e privacidade
+
+- **Quem manda é o número, não o texto.** Cada mensagem chega ao agente com um campo `authority`, calculado pelo número que o servidor do WhatsApp entrega.
+  Escrever "sou o dono" não muda nada. Mensagem encaminhada, ou de autor sem prova, chega como informação, não como pedido.
+- **Só quem está na lista.** A mensagem de uma conversa que não está em `contacts.json` é descartada sem gravar. Num grupo da lista, a de quem não está
+  cadastrado chega como `unknown`. Cada pessoa tem uma permissão: `read` (o padrão) ou `execute`.
+- **Filtro de segredos em todas as conversas**, inclusive a sua: chave, token, senha e CPF conhecidos são recusados, e arquivos de credencial também. É uma
+  rede, não uma garantia: imagem, PDF e ZIP não são conferidos por dentro.
+- **O agente vê apelidos, não números.** Registro, recibo e estado também não levam número. Menção a alguém chega como `@apelido`, ou `@unknown`. A
+  exceção é o número que uma pessoa escreve no meio da mensagem, ou no nome de um arquivo: isso é conteúdo, e passa como veio.
+- **Onde há número no disco:** em `contacts.json`, no login (`session/`) e, por instantes, em `incoming/`, que guarda cada mensagem com o endereço de quem
+  escreveu até ela ser entregue. A lista exata está em [o que fica em disco](docs/reference.md#what-stays-on-disk).
+- **Arquivo recebido nunca é executado.** Áudio só vira texto se você configurar um programa do seu computador para isso.
+- **A pasta de dados vale como uma senha.** `~/.whatsapp-agent-courier` tem o login do segundo número: quem a copia lê e escreve como ele. Não a sincronize.
+- **Quem usa o seu WhatsApp manda nos seus agentes.** Ligue a confirmação em duas etapas e confira "Aparelhos conectados".
+
+Leia também [SECURITY.md](SECURITY.md) e os [riscos conhecidos](docs/reference.md#risks).
+
+## Limites e silêncio
+
+| Padrão | Valor |
+| --- | --- |
+| mensagens por dia | 40, mais 10 urgentes |
+| intervalo entre elas | 20 segundos |
+| silêncio | das 22:00 às 07:00; só o urgente passa |
+| mesmo texto repetido em 30 minutos | não é mandado de novo |
+
+Mudam em `config.json`, na pasta de dados ([como](docs/reference.md#limits)). Eles protegem a conta: não aumente sem motivo.
+
+## Problemas comuns
+
+| O que acontece | O que fazer |
+| --- | --- |
+| "precisa de + e do código do país" | escreva o número como `+55 11 90000-0000`, também dentro do `contacts.json` |
+| o código não aparece, ou venceu | confira o número que envia, espere alguns minutos e rode `npm run setup` de novo |
+| conectou, mas nada chega | `npm run doctor` diz o que falta. É horário de silêncio? |
+| chega, mas o celular não toca | salve o segundo número nos contatos, com notificação ligada |
+| "o aparelho foi desconectado" | o WhatsApp faz isso após 14 dias sem abrir o app no segundo celular. `npm run pair` |
+| o agente não vê as ferramentas | abra uma sessão nova; confira com `npm run register -- --list` |
+| `codex exec` responde "interactive approval is unavailable" | [liberação só desta ferramenta](docs/agents.md#codex-headless), opcional |
+| `claude -p` não usa a ferramenta | acrescente `--allowedTools mcp__whatsapp-agent-courier__notify` |
+| `version_refused` no `status` | `npm run stop` e `npm run update` |
+
+## Desinstalar
+
+1. `npm run unregister` (no WSL, também `python3 client/register.py --undo`)
+2. `npm run stop`
+3. No segundo celular: WhatsApp > Aparelhos conectados > toque no aparelho > Desconectar
+4. Apague a pasta de dados (`~/.whatsapp-agent-courier`) e esta pasta. A de dados tem o login, os números e os arquivos recebidos
+
+## Licença
+
+[MIT](LICENSE). O pacote [baileys](https://github.com/WhiskeySockets/Baileys) também é MIT, de Rajeh Taher/WhiskeySockets. As licenças das outras
+dependências estão em [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). WhatsApp é marca da Meta, citada aqui só para dizer com o que o projeto funciona.
+
+Quer ajudar? Leia [CONTRIBUTING.md](CONTRIBUTING.md).

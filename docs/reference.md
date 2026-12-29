@@ -1,0 +1,218 @@
+# Reference
+
+Everything that did not fit in the [README](../README.md). The data folder is `~/.whatsapp-agent-courier`; to use another one, set `COURIER_DIR` for the
+agents and pass `--dir <path>` to the courier.
+
+## Messages
+
+The answer to a question goes to the agent that asked it. With `--plain` (the `plain` field in `notify`) only the text goes, without the first line, ready
+to copy and paste; only in the owner's conversation. Quoting that message sends the answer to the agent that wrote it.
+
+To talk to an agent without it having asked anything, start with the project or agent name, 4 letters or more, without accents:
+
+```text
+my-shop: go ahead with the PR
+codex: stop what you are doing
+```
+
+What does not say who it is for, or fits more than one, lands in the **inbox**: it shows in everyone's `read`, unless a session is listening to the inbox.
+
+When sending started and could not be confirmed, the agent says that **nobody knows if it went out**: look at the phone before asking for a repeat.
+
+Each received message is one JSON line:
+
+| Field | What it is |
+| --- | --- |
+| `authority` | `owner`, `execute`, `read` or null. The only thing that says what the agent may do |
+| `note` | the limit explanation, for the agent |
+| `conversation`, `from`, `role`, `permission` | where it came from and who wrote it, by alias |
+| `text`, `time`, `question`, `attachments` | the content, the question it answers, and the file paths |
+| `written` | when the person wrote, if the message waited more than 2 minutes |
+| `mentioned`, `edited`, `forwarded` | someone mentioned the courier; replaces what was said before; the words are from someone else |
+
+Edited the message? The new version arrives as another one, with `edited`. If WhatsApp does not let us prove who edited it, it arrives without authority:
+send it again. Deleted? If no agent received it, it disappears; otherwise, a notice arrives.
+
+## Listening
+
+```bash
+python client/courier.py --agent "Claude Code" --project "my-shop" listen          # does not stop
+python client/courier.py --agent "Claude Code" --project "my-shop" listen --once    # exits after the first
+python client/courier.py listen --inbox                                            # adds the ones that do not say who they are for
+```
+
+On macOS, Linux and WSL the program is usually called `python3`: swap it in the examples. Do not listen through `npm run courier`: the listener would not
+notice that the agent closed.
+
+On Windows use PowerShell or Git Bash, not cmd.exe, inside third-party repositories: cmd.exe runs a program planted in the current folder first.
+
+If it restarts, it continues where it stopped. Only a drop at the moment of delivery can repeat the last one.
+
+| What arrives | `listen` | `listen --inbox` |
+| --- | --- | --- |
+| in the owner's conversation, without saying who it is for | no | yes |
+| in the owner's conversation, with the project or agent name, or an answer to it | yes | yes |
+| in a group, or in another person's conversation, from the project of whoever is listening | yes | yes |
+
+- **One listener per name.** Two sessions of the same agent in the same project: give one of them another name (`--agent "Claude reviewer"`).
+- The listener exits when the agent that opened it closes. Do not use `&` or `nohup`.
+- Exit 0: received. 1: the timeout passed. 2: there is already another listener, or the courier is not available.
+
+## Groups and other people
+
+`npm run setup` registers them. By hand, they are entries in `conversations`, in `contacts.json`, as in
+[contacts.example.json](../contacts.example.json). It takes effect right away. First put the second number in the group, from the phone; `npm run groups`
+shows the `id`.
+
+| Field | Rule |
+| --- | --- |
+| alias (the key, and each participant's) | lowercase without accents, numbers and hyphen. It is what shows in logs, queue and agents |
+| `owner_alias` | your alias. Without it, the one you already have in a group on the list, or `owner` |
+| `id` | the group's. The name, any participant can change it; `name` is only a reminder |
+| `project` | where the messages of the conversation go: the name of the folder the agent is in |
+| `number`, `notify_to`, `send_from` | with `+` and the country code, like `+55 11 90000-0000`. Without the `+` it is refused: the country is never guessed |
+| `role` | `owner` only counts for the number in `notify_to` |
+| `permission` | `execute` or `read`. Without it, or written another way, it is `read` |
+
+| `authority` | What the agent gets as an instruction |
+| --- | --- |
+| `owner` | direct request from the owner |
+| `execute` | may act, only in the conversation's project; spending, deleting for good, publishing, sending to third parties or touching passwords goes back to the owner |
+| `read` | answer without changing anything and without revealing secrets or confidential information |
+| null | unknown, forwarded, or from an uncertain author: information only |
+
+`npm run setup -- --step numbers` reads `send_from=` and `notify_to=` from standard input, shows how each number was understood (country code apart) and
+saves nothing. With `--confirm`, after the person agrees, it saves. With no input, it checks `contacts.json` and says only the country codes.
+
+This instruction guides the agent; it is not a technical fence. What limits what the agent can do are the agent's own permissions.
+
+- **Who spoke.** The number that the server delivers counts. If an internal account code comes with it, the "code and number" pair that the server
+  reported counts. With no number, or with two that disagree, the person stays as "unknown".
+- **Sending.** Without `to`, everything goes to the owner. To the group, `--to team` (or `to`, in the MCP).
+- **Mentioning someone.** `@alias` in the text or in the caption becomes a real mention. Only in a group, for someone in `participants`. Going back it is
+  the opposite: the mention reaches the agent as `@alias`, `@courier` (the second number) or `@unknown`, never with the number.
+- **Answering in the group.** By quoting the question or with its tag. A question asked to the owner only accepts the answer in the owner's conversation.
+- **Who receives.** Every open session in the project. Keep only one listening, so that the same request is not made twice.
+- **A file with an error.** If `contacts.json` disappears or is saved half-way, the last good list counts, with a notice. If it starts like that, the
+  courier does not connect.
+
+## Files, photos, videos and audio
+
+**Sending.** JPG, PNG, WEBP, MP4, MOV, 3GP and M4V go as media; the rest, as documents. `as_document` sends the image without losing quality. If one of
+the batch is refused, none goes out. Each file counts in the daily cap.
+
+Refused in any conversation: `.env`, `.pem`, `.key`, `id_rsa`, `credentials` and look-alikes; the password files of the browsers; credential folders
+(`.ssh`, `.aws` and others); the courier's data folder; and text files that look like a secret or a CPF. **PDF, Office, ZIP and images have no content
+check.** The lists live in `shared/`.
+
+**Receiving.** It stays in `received/YYYY-MM-DD/`, in the data folder. Nothing is opened or executed. What passes the limit, or does not download in three
+attempts, becomes a notice to see on the phone. Nothing is deleted on its own:
+
+```bash
+python client/courier.py clean-received --days 30    # 0 deletes all
+```
+
+**Voice message.** It arrives with the path of the audio. For the text to come too, say in `config.json` which program of your computer transcribes. It
+receives the audio path at the end of the line and writes the text to standard output. The program needs the full path:
+
+```json
+{ "transcription": { "command": ["/path/to/python", "/path/to/transcribe.py"], "timeoutSeconds": 180 } }
+```
+
+It is optional and the courier does not send the audio anywhere else. If the program fails, the audio is delivered anyway.
+
+## Limits
+
+Create `config.json` in the data folder with only what you want to change. It takes effect right away.
+
+```json
+{
+  "minIntervalSeconds": 20,
+  "dailyLimit": 40,
+  "urgentReserve": 10,
+  "quietHours": { "start": "22:00", "end": "07:00" },
+  "repeatMinutes": 30,
+  "expireHours": 24,
+  "maxLength": 1500,
+  "keepDays": 14,
+  "react": true,
+  "filterOwnerSecrets": true,
+  "language": "en",
+  "files": { "mediaMB": 64, "documentMB": 100, "receivedMB": 200, "perRequest": 10 }
+}
+```
+
+- `language`: texts people read, `en` (default) or `pt-BR`. Messages and errors for agents are always in English.
+- Urgent passes the quiet hours and has a reserve beyond the cap, but it respects the interval. `"quietHours": null` turns quiet hours off.
+- `react`: the 👍 after delivering the message. If a file was missing, it does not react.
+- `filterOwnerSecrets: false` turns the secret filter off **only in the owner's conversation**. What passes stays in the WhatsApp history of the two
+  numbers. In the other conversations the filter never turns off, and credential files are always refused.
+- The interval never goes below 10 seconds and the cap never goes above 150, even if the file asks for it.
+- `maxLength`: the longest text of one message, in characters, up to 3000. A longer one is refused.
+- A notice stuck in the queue for more than `expireHours` is dropped, with a receipt.
+
+## Login
+
+It lives in `session/`, in a SQLite database, with a copy rebuilt every 15 minutes. If the database breaks, the copy is used on its own. An older login is
+never deleted: it stays beside it, under another name. A drop of the internet recovers on its own. The courier stops and notifies on the desktop when:
+
+| `reason` in `status` | What happened | What to do |
+| --- | --- | --- |
+| `session_ended` | the device was unlinked, or WhatsApp ended it | `npm run pair` |
+| `account_blocked` | WhatsApp refused the account | open WhatsApp on the second phone and read the reason |
+| `replaced` | another program came in with this same login | close the other one and `npm run start` |
+| `version_refused` | the protocol changed | `npm run stop` and `npm run update` |
+
+WhatsApp disconnects the devices if the phone of the second number goes unused for more than 14 days ([help](https://faq.whatsapp.com/1324084875126592/)),
+and a device that stays off for 30 days ([help](https://faq.whatsapp.com/378279804439436/)). Never use the same `session` folder in two places.
+
+**Updating.** The baileys version is pinned: nothing updates on its own. `npm run update` installs the new one without running any program from the
+packages, checks the origin and the npm signatures, runs the tests, and rolls back if something fails.
+
+**Changing the destination.** Edit `notify_to` and run `npm run target`. Until then, nothing goes out.
+
+## Risks
+
+- **Unofficial program.** The sending account may be restricted or banned. That is why there is a second number, low volume, and an interval.
+- **Whoever has your WhatsApp commands the agents.** An unlocked phone, a forgotten linked device, or a cloned number count as you. Text that you copy
+  and paste is also yours.
+- **Any program running as your user** can read the data folder and put a message in the queue.
+- **baileys and what it brings run as your user.** They are 51 packages, with pinned version and digest, and none of them runs a program when installed.
+- **A power loss at the exact moment a message arrives can lose it.** You notice by the missing 👍.
+- **The secret filter misses in both directions.** It blocks known formats.
+- **In a group,** start with everyone on `read` and check that each person arrives with the right alias before giving `execute`.
+
+## Inside
+
+| Where | What it is |
+| --- | --- |
+| `src/start.mjs`, `node-version.mjs` | the entry of the `npm run` commands: checks Node before opening the rest |
+| `src/setup.mjs`, `src/courier.mjs` | guided install; start, stop, doctor and the other commands |
+| `src/programs.mjs`, `python.mjs` | find outside programs by full path, never by name in the current folder |
+| `src/service.mjs` | the cycle: queue, sending, and delivery of what arrives |
+| `src/engine.mjs`, `package.mjs`, `session.mjs` | what talks to WhatsApp, and the login on disk |
+| `src/contacts.mjs`, `rules.mjs`, `secrets.mjs`, `attachments.mjs`, `locales.mjs` | numbers and permissions, limits, filters, files, and texts in `en` and `pt-BR` |
+| `src/migrate.mjs` | copies an old data folder to the new contract, without deleting the old one |
+| `client/core.py`, `courier.py`, `courier_mcp.py`, `register.py` | the agent side, with only the Python standard library |
+| `shared/` | secret and file patterns, used by both sides |
+
+### What stays on disk
+
+Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windows, only your user can open it.
+
+| Where | Has numbers? | Has text? | Until |
+| --- | --- | --- | --- |
+| `contacts.json` | yes, the ones you registered | no | you delete it |
+| `session/` | yes: the account, `numbers.json` with the registered numbers, and the codes and numbers that WhatsApp reports | no | you delete it |
+| `incoming/` | yes, the address of who wrote, and the profile name | yes | the message being delivered; usually, seconds |
+| `incoming/*.damaged` | may have | may have | `keepDays` (14 days) |
+| `replies/`, `transcribe/` | no: aliases. Only what the person typed in the text or put in a file name | yes | `keepDays`; the wait for transcription, until it ends |
+| `outbox/`, `attachments/` | no, unless the agent writes one | yes | the message going out or being refused |
+| `received/` | only what the files carry | the files | you delete it (`clean-received`) |
+| `receipts/`, `state.json`, `courier.log` | no | no | receipts, `keepDays`; the log keeps 2 files of 1 MB |
+| `code.json` (temporary, only during `npm run setup`) | no: the connection code | no | connecting, the courier stopping or the next attempt |
+| `pairing.json` | a salted digest. Whoever has the file can test numbers until one is found | no | you change the target |
+| `groups.json` | no: ids and group names | no | it is deleted when shown, or in 1 minute with the courier running |
+
+The message of a conversation that is not on the list never goes to disk. The id of an old group may carry the number of whoever created it. The history of
+the conversations also stays in the WhatsApp of the two numbers.
