@@ -6,8 +6,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { DEFAULT_OWNER, numberDigest, readAccounts, readList, saveAccount } from '../src/contacts.mjs';
-import { stop, use } from '../src/courier.mjs';
+import { DEFAULT_OWNER, numberDigest, readAccounts, readList, saveAccount, saveConversation } from '../src/contacts.mjs';
+import { addMembers, createGroup, doctor, groups, stop, use } from '../src/courier.mjs';
 import { accountPaths, paths, readJson, writeJson } from '../src/files.mjs';
 import { Hub } from '../src/hub.mjs';
 import { ROOT } from '../src/python.mjs';
@@ -136,6 +136,14 @@ test('step by step, with the real commands: only Telegram, and then a WhatsApp b
     const { stdout } = await promisify(execFile)(process.execPath, ['src/python.mjs', 'client/courier.py', 'notify', 'hello', '--to', 'telegram'], { cwd: ROOT, env: { ...process.env, COURIER_DIR: dir } });
     assert.match(stdout, /accepted by Telegram/);
     assert.equal(tg.sent.at(-1).params.chat_id, TG_OWNER);
+    tg.chats.add(TG_OWNER);
+    said.length = 0;
+    assert.equal(await doctor({ dir, say }), 0, said.join('\n'));
+    assert.match(said.join('\n'), /bot token/);
+    saveConversation(c.contacts, 'team', { account: 'telegram', type: 'group', id: '-1000000005', project: 'demo', participants: [] });
+    said.length = 0;
+    for (const f of [groups, (o) => createGroup({ ...o, alias: 'x', project: 'demo', name: 'X' }), (o) => addMembers({ ...o, alias: 'team' })]) assert.equal(await f({ dir, say }), 1);
+    for (const text of said) assert.match(text, /Telegram does not let a bot/);
 
     const input = JSON.stringify({ send_from: '+5511922222222', notify_to: `+${OWNER}` });
     assert.equal(stepNumbers({ dir, account: 'work', input, confirm: true, say }), 0, said.at(-1));
@@ -143,6 +151,9 @@ test('step by step, with the real commands: only Telegram, and then a WhatsApp b
     assert.match(said.join('\n'), /ABCD-1234/);
     // The fake phone belongs to another number: the courier refuses to use it, and only on that account.
     assert.equal(await stepWait({ dir, account: 'work', seconds: 20, say }), 1);
+    said.length = 0;
+    assert.equal(await doctor({ dir, say }), 1);
+    assert.match(said.join('\n'), /telegram \(Telegram\), where the notices go[\s\S]*work \(WhatsApp\)/);
     const state = readJson(c.state);
     assert.equal(state.accounts.find((a) => a.alias === 'work').problem, 'wrong_account');
     assert.equal(state.accounts.find((a) => a.alias === 'telegram').connection.status, 'connected');
