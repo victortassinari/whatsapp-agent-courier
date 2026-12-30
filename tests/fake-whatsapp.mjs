@@ -112,6 +112,7 @@ export class FakeWhatsapp {
   /** The phone accepted the code: the package saves the account, drops with 515 and comes back. */
   pair() {
     const { s } = this;
+    if (!s) return; // the courier already ended
     s.ev.emit('creds.update', { me: { id: `${this.account}:7@s.whatsapp.net`, lid: `${lid(this.account).replace('@', ':7@')}` }, account: { details: Buffer.from('signed') }, registered: true });
     s.ev.emit('connection.update', { isNewLogin: true });
     this.drop(515);
