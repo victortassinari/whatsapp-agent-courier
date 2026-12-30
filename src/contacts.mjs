@@ -1,6 +1,8 @@
 /**
  * Which number sends and which number receives. The only source is `contacts.json`, in the data folder:
  *   { "notify_to": "+<country><number>", "send_from": "+<country><number>", "owner_alias": "rita" }
+ * More accounts, and Telegram, go in `accounts` (see `accountsIn`). In the rest of the courier, "number" is whatever identifies a person on
+ * the account's network: on Telegram, the user id.
  * A number never goes to the log, the state, a receipt, a command argument or the repository.
  */
 import { createHash } from 'node:crypto';
@@ -38,70 +40,172 @@ export function splitCountry(n) {
 const numbersOf = (c) => ({ notifyTo: cleanNumber(c?.notify_to), sendFrom: cleanNumber(c?.send_from) });
 const isObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 
-/** The numbers in the file; null for what is missing or wrong. */
-export const readContacts = (file) => numbersOf(readOrFail(file));
+/** The account of the two numbers at the top of the file. It is the only one in a simple installation, which never has to name it. */
+export const MAIN_ACCOUNT = 'whatsapp';
 
-/**
- * The whole file: `{ contacts, owner, conversations, errors }`, or `{ reason }` when it cannot serve as the list of who may talk. Without a
- * list there is no way to know what to discard, so "it did not open" must never become "nobody".
- */
-export function readList(file) {
-  const { data: c, missing, busy } = readWithStatus(file, 20);
-  if (missing) return { reason: 'contacts_missing' };
-  if (busy) return { reason: 'contacts_busy' };
-  const contacts = numbersOf(c);
-  if (!isObject(c) || !contacts.notifyTo || !isObject(c.conversations ?? {})) return { reason: 'contacts_invalid' };
-  return { contacts, owner: ownerAlias(c), ...conversationsOf(c) };
-}
+/** A Telegram user id, as text; null for anything else. It is the number the server gives, never the @username, which can change hands. */
+export const cleanUserId = (raw) => (['string', 'number'].includes(typeof raw) && /^[1-9]\d{0,15}$/.test(String(raw)) ? String(raw) : null);
 
 /** The owner's alias: `owner_alias`, or `owner`. */
 export const ownerAlias = (c) => (isAlias(c?.owner_alias) ? c.owner_alias : DEFAULT_OWNER);
 
 /** A Brazilian mobile number can appear with or without the ninth digit: both are the same number. */
 export const sameNumber = (a, b) => { const short = (x) => x?.replace(/^(55\d{2})9(\d{8})$/, '$1$2'); return !!a && short(a) === short(b); };
+
+/** How each network names a person and a group in the file. */
+const NETWORKS = {
+  whatsapp: { field: 'number', clean: cleanNumber, same: sameNumber, group: /^[\d-]{5,40}@g\.us$/, hint: 'it needs + and the country code', find: 'npm run groups' },
+  telegram: { field: 'user_id', clean: cleanUserId, same: (a, b) => !!a && a === b, group: /^-\d{1,16}$/, hint: 'link it with npm run telegram', find: 'npm run telegram' },
+};
+
+/**
+ * The accounts in the file: the main one, from the numbers at the top, and those in `accounts`, by alias:
+ *   "accounts": { "telegram": { "type": "telegram", "owner_id": 1000000000 },
+ *                 "work": { "type": "whatsapp", "send_from": "+...", "notify_to": "+..." } }, "default_account": "telegram"
+ * The bot token and the WhatsApp login never go here. `notify_to` may be left out: it is the one at the top. `primary` is the account that
+ * notices without a target go through. One bad entry is left out, and the others go on.
+ */
+function accountsIn(c) {
+  const accounts = [];
+  const errors = [];
+  const main = numbersOf(c);
+  if (main.notifyTo) accounts.push({ alias: MAIN_ACCOUNT, network: 'whatsapp', contacts: main });
+  for (const [alias, x] of Object.entries(isObject(c.accounts) ? c.accounts : {})) {
+    const error = (reason) => errors.push({ alias: isAlias(alias) ? `(account ${alias})` : '(invalid account alias)', reason });
+    if (!isAlias(alias) || [MAIN_ACCOUNT, DEFAULT_OWNER, ownerAlias(c)].includes(alias)) { error('alias'); continue; }
+    if (x?.type === 'telegram') {
+      const owner = cleanUserId(x.owner_id);
+      if (x.owner_id !== undefined && !owner) { error('owner_id'); continue; }
+      accounts.push({ alias, network: 'telegram', contacts: { notifyTo: owner, sendFrom: null } });
+    } else if (x?.type === 'whatsapp') {
+      const contacts = { notifyTo: cleanNumber(x.notify_to ?? c.notify_to), sendFrom: cleanNumber(x.send_from) };
+      if (!contacts.notifyTo || !contacts.sendFrom || sameNumber(contacts.notifyTo, contacts.sendFrom)) { error('send_from or notify_to'); continue; }
+      if (accounts.some((a) => sameNumber(contacts.sendFrom, a.contacts.sendFrom))) { error('send_from (another account already has it)'); continue; }
+      accounts.push({ alias, network: 'whatsapp', contacts });
+    } else error('type');
+  }
+  if (c.default_account !== undefined && !accounts.some((a) => a.alias === c.default_account)) errors.push({ alias: '(default_account)', reason: 'default_account' });
+  const primary = accounts.find((a) => a.alias === c.default_account) ?? accounts[0];
+  for (const a of accounts) a.primary = a === primary;
+  return { accounts, errors };
+}
+
+/** Does the file say anything at all about the main account? If it does and it is wrong, the whole file waits for a fix. */
+const hasMain = (c) => c.notify_to !== undefined || c.send_from !== undefined || !Object.keys(isObject(c.accounts) ? c.accounts : {}).length;
+
+/** The whole content, checked: `{ owner, accounts: [{ alias, network, primary, contacts, conversations, names }], errors }`, or null. */
+function readAll(c) {
+  if (!isObject(c) || !isObject(c.conversations ?? {}) || !isObject(c.accounts ?? {}) || (hasMain(c) && !cleanNumber(c.notify_to))) return null;
+  const { accounts, errors } = accountsIn(c);
+  if (!accounts.length) return null;
+  for (const a of accounts) {
+    const r = conversationsOf(c, a, accounts);
+    a.conversations = r.conversations;
+    a.errors = r.errors;
+  }
+  const taken = accounts.flatMap((a) => a.conversations.map((x) => x.alias));
+  // The account's alias is also the name of the conversation with the owner there.
+  for (const a of accounts) a.names = taken.includes(a.alias) ? [] : [a.alias];
+  return { owner: ownerAlias(c), accounts, errors };
+}
+
+/** The accounts of the file, `{ accounts: [{ alias, network, primary }] }`, or `{ reason }`, as in `readList`. */
+export function readAccounts(file) {
+  const { data, missing, busy } = readWithStatus(file, 20);
+  const all = !missing && !busy && readAll(data);
+  return all ? { accounts: all.accounts.map(({ alias, network, primary }) => ({ alias, network, primary })) }
+    : { reason: missing ? 'contacts_missing' : busy ? 'contacts_busy' : 'contacts_invalid' };
+}
+
+/** The numbers of an account; null for what is missing or wrong. */
+export function readContacts(file, account = MAIN_ACCOUNT) {
+  const c = readOrFail(file);
+  if (account === MAIN_ACCOUNT) return numbersOf(c);
+  const x = c?.accounts?.[account];
+  return x?.type === 'telegram' ? { notifyTo: cleanUserId(x.owner_id), sendFrom: null } : numbersOf({ notify_to: x?.notify_to ?? c?.notify_to, send_from: x?.send_from });
+}
+
+/**
+ * What one account needs from the file: `{ contacts, owner, conversations, errors, account, elsewhere }`, or `{ reason }` when it cannot serve
+ * as the list of who may talk. Without a list there is no way to know what to discard, so "it did not open" must never become "nobody".
+ * `elsewhere`: targets that belong to the other accounts. Without `alias`: the main account or, if there is none, the primary one.
+ */
+export function readList(file, alias = null) {
+  const { data: c, missing, busy } = readWithStatus(file, 20);
+  if (missing) return { reason: 'contacts_missing' };
+  if (busy) return { reason: 'contacts_busy' };
+  const all = readAll(c);
+  if (!all) return { reason: 'contacts_invalid' };
+  const account = alias ? all.accounts.find((a) => a.alias === alias) : all.accounts.find((a) => a.alias === MAIN_ACCOUNT) ?? all.accounts.find((a) => a.primary);
+  if (!account) return { reason: 'account_missing' };
+  return {
+    contacts: account.contacts, owner: all.owner, conversations: account.conversations,
+    // An error that belongs to no account is told by the primary one, once.
+    errors: [...(account.primary ? all.errors : []), ...account.errors],
+    account: { alias: account.alias, network: account.network, primary: account.primary, names: account.names },
+    elsewhere: all.accounts.filter((a) => a !== account).flatMap((a) => [...a.names, ...a.conversations.map((x) => x.alias)]),
+  };
+}
+
+/** Which account a conversation belongs to, by its alias; null if there is none. */
+export function accountOfConversation(file, alias) {
+  const all = readAll(readWithStatus(file, 20).data);
+  return all?.accounts.find((a) => a.conversations.some((x) => x.alias === alias))?.alias ?? null;
+}
+
 /** Only 'execute', spelled like that, grants execution. Anything else, or nothing, is read. */
 const permissionOf = (p) => (p === 'execute' ? 'execute' : 'read');
 
 /**
- * Conversations allowed besides the owner's, by alias, and the entries with errors (`{ alias, reason }`):
+ * Conversations of an account besides the owner's, by alias, and the entries with errors (`{ alias, reason }`):
  *   "conversations": { "team": { "type": "group", "id": "1203...@g.us", "project": "my-project", "participants": [
  *     { "alias": "rita", "number": "+...", "role": "owner" }, { "alias": "ana", "number": "+...", "permission": "read" } ] },
  *     "bia": { "type": "person", "number": "+...", "project": "my-project", "permission": "read" } }
- * A group is found by its `id`, which never changes and nobody chooses; `npm run groups` shows them. The owner role only counts for the
- * number in `notify_to`.
+ * On Telegram, `account` says which one it is, and `user_id` takes the place of `number`. A group is found by its `id`, which never changes and
+ * nobody chooses; `npm run groups` shows them. The owner role only counts for the owner's own number.
  */
-export function conversationsOf(c) {
-  const owner = cleanNumber(c.notify_to);
+export function conversationsOf(c, account = { alias: MAIN_ACCOUNT, network: 'whatsapp', contacts: numbersOf(c), primary: true }, accounts = [account]) {
+  const { field, clean, same, group, hint, find } = NETWORKS[account.network];
+  const owner = account.contacts.notifyTo;
   const ownerOnly = [DEFAULT_OWNER, ownerAlias(c)];
+  const known = accounts.map((a) => a.alias);
+  // Without `account`, it is the main one; without a main one, the primary.
+  const fallback = known.includes(MAIN_ACCOUNT) ? MAIN_ACCOUNT : accounts.find((a) => a.primary)?.alias;
   const conversations = [];
   const errors = [];
-  if (c.owner_alias !== undefined && !isAlias(c.owner_alias)) errors.push({ alias: '(owner)', reason: 'owner_alias' });
+  if (account.primary && c.owner_alias !== undefined && !isAlias(c.owner_alias)) errors.push({ alias: '(owner)', reason: 'owner_alias' });
   const groups = new Set();
   for (const [alias, x] of Object.entries(c.conversations ?? {})) {
     const error = (reason) => errors.push({ alias: isAlias(alias) ? alias : '(invalid alias)', reason });
-    if (!isAlias(alias) || ownerOnly.includes(alias)) { error('alias'); continue; }
+    const mine = x?.account ?? fallback;
+    if (mine !== account.alias) {
+      if (account.primary && !known.includes(mine)) error('account');
+      continue;
+    }
+    if (!isAlias(alias) || ownerOnly.includes(alias) || Object.hasOwn(c.accounts ?? {}, alias)) { error('alias'); continue; }
     if (typeof x?.project !== 'string' || !x.project.trim()) { error('project'); continue; }
     const base = { alias, type: x.type, project: x.project.replace(/\s+/g, ' ').trim().slice(0, 60) };
     if (x.type === 'person') {
-      const number = cleanNumber(x.number);
-      if (!number || sameNumber(number, owner)) { error(number ? 'number' : 'number (it needs + and the country code)'); continue; }
+      const number = clean(x[field]);
+      if (!number || same(number, owner)) { error(number ? field : `${field} (${hint})`); continue; }
       conversations.push({ ...base, number, participants: [{ alias, role: 'participant', permission: permissionOf(x.permission) }] });
     } else if (x.type === 'group') {
-      if (typeof x.id !== 'string' || !/^[\d-]{5,40}@g\.us$/.test(x.id) || groups.has(x.id)) { error('id (npm run groups)'); continue; }
-      groups.add(x.id);
-      const read = (Array.isArray(x.participants) ? x.participants : []).map((p) => ({ p, number: cleanNumber(p?.number) }));
-      const repeated = (a, same) => read.some((o) => o !== a && same(o));
+      const id = typeof x.id === 'number' ? String(x.id) : x.id;
+      if (typeof id !== 'string' || !group.test(id) || groups.has(id)) { error(`id (${find})`); continue; }
+      groups.add(id);
+      const read = (Array.isArray(x.participants) ? x.participants : []).map((p) => ({ p, number: clean(p?.[field]) }));
+      const repeated = (a, equal) => read.some((o) => o !== a && equal(o));
       const participants = [];
       for (const item of read) {
         const { p, number } = item;
         // Repeated number or alias, or a bad alias: there is no telling who it is, so the person stays unknown.
-        if (!number || !isAlias(p.alias) || repeated(item, (o) => sameNumber(o.number, number) || o.p?.alias === p.alias)
+        if (!number || !isAlias(p.alias) || repeated(item, (o) => same(o.number, number) || o.p?.alias === p.alias)
           // The owner's alias is the owner's alone: with another number, the message would arrive under the wrong name.
-          || (ownerOnly.includes(p.alias) && !sameNumber(number, owner))) { error(number ? 'participants' : 'participants (a number needs + and the country code)'); continue; }
-        const role = p.role === 'owner' && sameNumber(number, owner) ? 'owner' : 'participant';
+          || (ownerOnly.includes(p.alias) && !same(number, owner))) { error(number ? 'participants' : `participants (${account.network === 'whatsapp' ? 'a number needs + and the country code' : `${field}: ${hint}`})`); continue; }
+        const role = p.role === 'owner' && same(number, owner) ? 'owner' : 'participant';
         participants.push({ alias: p.alias, number, role, permission: role === 'owner' ? 'execute' : permissionOf(p.permission) });
       }
-      conversations.push({ ...base, id: x.id, participants });
+      conversations.push({ ...base, id, participants });
     } else error('type');
   }
   return { conversations, errors };
@@ -116,7 +220,33 @@ export function changeFile(file, fields) {
 }
 
 /** Changes only the target. */
-export const saveTarget = (file, number) => changeFile(file, { notify_to: numberForFile(number) });
+export const saveTarget = (file, number, account = MAIN_ACCOUNT) => (account === MAIN_ACCOUNT ? changeFile(file, { notify_to: numberForFile(number) })
+  : saveAccount(file, account, { notify_to: numberForFile(number) }));
+
+/** Adds an account or changes fields of one. Returns false, untouched, if the file cannot be read or the alias cannot be used. */
+export function saveAccount(file, alias, fields) {
+  const { data: c = {}, busy, damaged } = readWithStatus(file, 20);
+  if (busy || damaged || !isObject(c) || !isObject(c.accounts ?? {})) return false;
+  if (!isAlias(alias) || [MAIN_ACCOUNT, DEFAULT_OWNER, ownerAlias(c)].includes(alias) || Object.hasOwn(c.conversations ?? {}, alias)) return false;
+  const before = c.accounts?.[alias];
+  if (before && fields.type && before.type !== fields.type) return false;
+  writeJson(file, { ...c, accounts: { ...c.accounts, [alias]: { ...before, ...fields } } });
+  return true;
+}
+
+/** A Telegram group that became a supergroup has a new id, given by the server. */
+export function moveGroup(file, account, from, to) {
+  const c = readWithStatus(file, 20).data;
+  const [alias, x] = Object.entries(c?.conversations ?? {}).find(([, y]) => y?.type === 'group' && String(y.id) === from && [undefined, account].includes(y.account)) ?? [];
+  return !!alias && saveConversation(file, alias, { ...x, id: to }) === null;
+}
+
+/** Puts a person in a group's `participants`, or replaces the one with the same alias. Same answers as `saveConversation`. */
+export function saveParticipant(file, group, person) {
+  const x = readWithStatus(file, 20).data?.conversations?.[group];
+  if (x?.type !== 'group') return { reason: 'group' };
+  return saveConversation(file, group, { ...x, participants: [...(x.participants ?? []).filter((p) => p?.alias !== person.alias), person] });
+}
 
 /**
  * Adds or replaces a conversation, only if it passes the whole check. Returns null if saved, or `{ reason, detail }`: nothing is saved
@@ -124,33 +254,35 @@ export const saveTarget = (file, number) => changeFile(file, { notify_to: number
  */
 export function saveConversation(file, alias, conversation) {
   const c = readWithStatus(file, 20).data;
-  if (!isObject(c) || !cleanNumber(c.notify_to)) return { reason: 'contacts' };
+  if (!readAll(c)) return { reason: 'contacts' };
   if (!isAlias(alias)) return { reason: 'alias' };
   const conversations = { ...(isObject(c.conversations) ? c.conversations : {}), [alias]: conversation };
   const next = { ...c, conversations };
-  const mine = conversationsOf({ ...next, conversations: { [alias]: conversation } }).errors.find((e) => e.alias === alias);
+  const mine = readAll({ ...next, conversations: { [alias]: conversation } }).accounts.flatMap((a) => a.errors).find((e) => e.alias === alias);
   if (mine) return { reason: 'field', detail: mine.reason };
-  if (conversation.type === 'group' && Object.entries(conversations).some(([a, x]) => a !== alias && x?.id === conversation.id)) return { reason: 'group_taken' };
+  if (conversation.type === 'group' && Object.entries(conversations).some(([a, x]) => a !== alias && x?.id !== undefined && String(x.id) === String(conversation.id) && x.account === conversation.account)) return { reason: 'group_taken' };
   writeJson(file, next);
   return null;
 }
 
 /** Says what prevents a new group from being saved under this alias (`alias`, `alias_taken`, `name`, `project` or `contacts`), or null. */
-export function checkNewGroup(file, { alias, name, project } = {}) {
+export function checkNewGroup(file, { alias, name, project } = {}, account = MAIN_ACCOUNT) {
   const c = readWithStatus(file, 20).data;
-  if (!isObject(c) || !cleanNumber(c.notify_to) || !isObject(c.conversations ?? {})) return 'contacts';
-  if (!isAlias(alias) || alias === DEFAULT_OWNER || alias === ownerAlias(c)) return 'alias';
+  if (!readAll(c)?.accounts.some((a) => a.alias === account)) return 'contacts';
+  if (!isAlias(alias) || alias === DEFAULT_OWNER || alias === ownerAlias(c) || Object.hasOwn(c.accounts ?? {}, alias)) return 'alias';
   if (Object.hasOwn(c.conversations ?? {}, alias)) return 'alias_taken';
   if (typeof name !== 'string' || !name.trim() || name.length > 100) return 'name';
   return typeof project === 'string' && project.trim() ? null : 'project';
 }
 
 /** Adds a new group that has only the owner. Returns false, untouched, if it cannot: the alias may have been taken in the meantime. */
-export function saveNewGroup(file, { alias, name, project, id }) {
-  if (checkNewGroup(file, { alias, name, project })) return false;
+export function saveNewGroup(file, { alias, name, project, id }, account = MAIN_ACCOUNT) {
+  if (checkNewGroup(file, { alias, name, project }, account)) return false;
   const c = readWithStatus(file, 20).data;
-  const participants = [{ alias: ownerAlias(c), number: c.notify_to, role: 'owner' }];
-  return saveConversation(file, alias, { type: 'group', name, id, project, participants }) === null;
+  const { network, contacts } = readAll(c).accounts.find((a) => a.alias === account);
+  const number = network === 'telegram' ? { user_id: Number(contacts.notifyTo) } : { number: account === MAIN_ACCOUNT ? c.notify_to : numberForFile(contacts.notifyTo) };
+  const participants = [{ alias: ownerAlias(c), ...number, role: 'owner' }];
+  return saveConversation(file, alias, { ...(account === MAIN_ACCOUNT ? {} : { account }), type: 'group', name, id, project, participants }) === null;
 }
 
 /** Salted digest, to notice that the target changed without repeating the number in another file. */

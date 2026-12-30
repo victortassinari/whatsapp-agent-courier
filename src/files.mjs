@@ -17,6 +17,9 @@ export function defaultDir(home = os.homedir(), fixed = process.env.COURIER_DIR)
   return fixed?.trim() ? path.resolve(fixed.trim()) : path.join(home, DATA_FOLDER);
 }
 
+/** The account that lives in the root of the folder. Same value as `MAIN_ACCOUNT`, in contacts.mjs. */
+const MAIN = 'whatsapp';
+
 /** Builds the paths the courier uses and creates the folders (the login folder is created only by the engine). */
 export function paths(dir = defaultDir()) {
   const c = {
@@ -51,6 +54,8 @@ export function paths(dir = defaultDir()) {
     membersAdded: path.join(dir, 'members-added.json'),
     // The answer to `npm run make-admin`, deleted as soon as it is read.
     adminMade: path.join(dir, 'admin-made.json'),
+    // Where each of the last messages delivered came from, by its id, so an answer can quote it. Addresses only, never the text.
+    quotes: path.join(dir, 'quotes.json'),
     contacts: path.join(dir, 'contacts.json'),
     // The voice key, written by the owner, and what the voice cost. Only the client opens them; here, only the migration carries them along.
     voice: path.join(dir, 'voice.env'),
@@ -69,6 +74,28 @@ export function paths(dir = defaultDir()) {
   return c;
 }
 
+/**
+ * The paths of one account. The main one uses the folder as it always was; each other keeps its login, its counters and its incoming messages
+ * in `accounts/<alias>/`. The queue, the receipts, the replies and the settings are the same for all.
+ */
+export function accountPaths(c, alias) {
+  if (alias === MAIN) return { ...c, bot: path.join(c.session, 'bot.json'), link: path.join(c.dir, 'link.json'), linked: path.join(c.dir, 'linked.json') };
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(alias)) throw new Error('invalid account alias'); // it becomes a folder name
+  const dir = path.join(c.dir, 'accounts', alias);
+  const own = {
+    session: path.join(dir, 'session'), incoming: path.join(dir, 'incoming'), transcribe: path.join(dir, 'transcribe'), commands: path.join(dir, 'commands'),
+    counter: path.join(dir, 'counter.json'), pairing: path.join(dir, 'pairing.json'), seen: path.join(dir, 'seen.json'), code: path.join(dir, 'code.json'),
+    groups: path.join(dir, 'groups.json'), groupCreated: path.join(dir, 'group-created.json'), membersAdded: path.join(dir, 'members-added.json'),
+    adminMade: path.join(dir, 'admin-made.json'), diagnosis: path.join(dir, 'diagnosis.json'), quotes: path.join(dir, 'quotes.json'),
+    // The Telegram bot token, which is the whole login of that account. Only the setup writes it, and only the courier reads it.
+    bot: path.join(dir, 'session', 'bot.json'),
+    // The one-time code somebody has to send to the bot, and how it ended.
+    link: path.join(dir, 'link.json'), linked: path.join(dir, 'linked.json'),
+  };
+  for (const d of [own.session, own.incoming, own.transcribe, own.commands]) fs.mkdirSync(d, { recursive: true });
+  return { ...c, ...own, accountDir: dir };
+}
+
 /** A short synchronous pause, only to retry a file swap refused by Windows. */
 function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -78,9 +105,9 @@ function pause(ms) {
  * Writes JSON through a temporary file and a rename, so nobody reads half of it.
  * On Windows the rename fails while another process has the file open, hence the retries.
  */
-export function writeJson(target, data) {
+export function writeJson(target, data, mode = 0o666) {
   const tmp = `${target}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 1), { encoding: 'utf8', mode });
   for (let i = 0; ; i++) {
     try {
       fs.renameSync(tmp, target);
@@ -178,6 +205,6 @@ export function cleanOld(c, days, now = Date.now()) {
   };
   for (const folder of [c.receipts, c.replies, c.read, c.listeners]) clean(folder, (n) => n.endsWith('.json'), days * 86_400_000);
   clean(c.incoming, (n) => n.endsWith(DAMAGED), days * 86_400_000);
-  for (const folder of [c.dir, c.outbox, c.receipts, c.replies, c.transcribe, c.read, c.listeners, c.incoming]) clean(folder, (n) => n.endsWith('.tmp'), 3_600_000);
+  for (const folder of [c.dir, ...(c.accountDir ? [c.accountDir, c.session] : []), c.outbox, c.receipts, c.replies, c.transcribe, c.read, c.listeners, c.incoming]) clean(folder, (n) => n.endsWith('.tmp'), 3_600_000);
   return deleted;
 }
