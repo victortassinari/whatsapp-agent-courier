@@ -16,7 +16,7 @@ conversations, and the program is unofficial: if WhatsApp restricts the account,
   read        can ask; agents answer without changing anything. This is the default.
 Start with everyone on read.`,
   message: {
-    urgent: ' URGENT',
+    urgent: ' *🚨 URGENT*',
     repeated: (times) => `(repeated ${times} times)`,
     replyQuote: (tag) => `Reply by quoting this message, or start with ${tag}`,
     replyHere: (tag) => `Reply here. If another question is open, start with ${tag}`,
@@ -427,7 +427,7 @@ e o programa não é oficial: se o WhatsApp restringir a conta, que não seja a 
   leitura    pode perguntar; os agentes respondem sem alterar nada. É o padrão.
 Comece com todos em leitura.`,
   message: {
-    urgent: ' URGENTE',
+    urgent: ' *🚨 URGENTE*',
     repeated: (times) => `(repetido ${times} vezes)`,
     replyQuote: (tag) => `Responda citando esta mensagem ou comece com ${tag}`,
     replyHere: (tag) => `Responda por aqui. Se houver outra pergunta aberta, comece com ${tag}`,

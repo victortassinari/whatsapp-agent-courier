@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Command line for WhatsApp and Telegram notices, with the same commands as MCP.
 
-  python courier.py notify "finished the migration" [--urgent] [--plain]   (--plain: text only, no signature, to copy)
+  python courier.py notify "finished the migration" [--now | --urgent] [--plain]   (--plain: text only, no signature, to copy)
   python courier.py ask "can I go with option B?" [--timeout 600]
   python courier.py send photo.png report.pdf [--caption "new screen"] [--as-document] [--urgent]
   python courier.py speak "finished the migration" [--to team] [--urgent]   (voice message; --mention ana, in a group)
@@ -40,20 +40,22 @@ def main() -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     a = sub.add_parser("notify", help="sends a notice")
     a.add_argument("text")
-    a.add_argument("--urgent", action="store_true", help="breaks through quiet hours")
+    how = a.add_mutually_exclusive_group()
+    how.add_argument("--urgent", action="store_true", help="for a real emergency: marks the message as urgent, with an alert, and breaks through quiet hours")
+    how.add_argument("--now", action="store_true", help="someone is waiting for this: breaks through quiet hours, without being called urgent. An answer (--reply-to) already does")
     a.add_argument("--plain", action="store_true", help="text only, no agent, project or tag, to copy and paste; owner only")
     p = sub.add_parser("ask", help="sends a question and waits for the reply")
     p.add_argument("text")
     p.add_argument("--timeout", type=float, default=300, help="seconds to wait (default: 300)")
-    p.add_argument("--urgent", action="store_true")
+    p.add_argument("--urgent", action="store_true", help="for a real emergency: marks the message as urgent, with an alert, and breaks through quiet hours")
     e = sub.add_parser("send", help="sends one or more files")
     e.add_argument("paths", nargs="+")
     e.add_argument("--caption", default="")
     e.add_argument("--as-document", action="store_true", help="photo or video without losing quality")
-    e.add_argument("--urgent", action="store_true")
+    e.add_argument("--urgent", action="store_true", help="for a real emergency: marks the message as urgent, with an alert, and breaks through quiet hours")
     s = sub.add_parser("speak", help="sends a voice message: when `reply_with` is voice, or when the person asks for audio")
     s.add_argument("text", help="up to 1000 characters; it goes to ElevenLabs, an outside service")
-    s.add_argument("--urgent", action="store_true", help="breaks through quiet hours")
+    s.add_argument("--urgent", action="store_true", help="for a real emergency: marks the message as urgent, with an alert, and breaks through quiet hours")
     s.add_argument("--mention", nargs="+", action="extend", default=[], metavar="ALIAS", help="in a group, who to mention right after the audio")
     l = sub.add_parser("clean-received", help="deletes received files older than this many days")
     l.add_argument("--days", type=int, required=True, help="0 deletes all")
@@ -84,7 +86,7 @@ def main() -> int:
     try:
         client = Client(args.agent or agent_name(), args.project or project_name())
         if args.command == "notify":
-            r = client.notify(args.text, args.urgent, to=args.to, plain=args.plain, reply_to=args.reply_to)
+            r = client.notify(args.text, args.urgent, to=args.to, plain=args.plain, reply_to=args.reply_to, now=args.now)
             print(r["message"])
             return outcome(r)
         if args.command == "ask":

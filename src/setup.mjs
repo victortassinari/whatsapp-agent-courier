@@ -261,7 +261,7 @@ export async function stepWait({ dir, account = MAIN_ACCOUNT, say = console.log,
 export function stepTest({ dir, account = null, say = console.log } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
-  const r = runPython('client/courier.py', ['--agent', L.setup.agentName, '--project', 'whatsapp-agent-courier', 'notify', '--urgent', ...(account ? ['--to', account] : []), L.setup.testMessage],
+  const r = runPython('client/courier.py', ['--agent', L.setup.agentName, '--project', 'whatsapp-agent-courier', 'notify', '--now', ...(account ? ['--to', account] : []), L.setup.testMessage],
     { env: { ...process.env, COURIER_DIR: c.dir }, encoding: 'utf8', timeout: 120_000 });
   if (!r) { say(L.setup.check.python(null)); say(L.setup.next.python); return 2; }
   say((r.stdout || r.stderr || L.setup.testTimeout).trim());

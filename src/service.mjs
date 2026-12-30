@@ -501,7 +501,7 @@ export class Service {
     return this.primary && !this.elsewhere.includes(item.to);
   }
 
-  /** Valid requests in the queue for this account: urgent first, then in order of arrival. */
+  /** Valid requests in the queue for this account: urgent first, then what someone waits for, then in order of arrival. */
   #pending() {
     const config = this.config;
     const items = [];
@@ -527,7 +527,8 @@ export class Service {
         this.log('request_refused', { reason: error });
       });
     }
-    return items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id.localeCompare(b.id));
+    const rank = (x) => (x.urgent ? 2 : x.now ? 1 : 0);
+    return items.sort((a, b) => rank(b) - rank(a) || a.id.localeCompare(b.id));
   }
 
   /** Gives receipts to new requests: refuses secrets, merges repeats, discards expired ones. */

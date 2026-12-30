@@ -34,11 +34,11 @@ test('English is the default; config language picks the texts', () => {
 test('messages and setup follow the configured language', () => {
   const item = { agent: 'Codex', project: 'demo', tag: '#abcd', type: 'question', text: 'A or B?', urgent: true };
   const en = buildMessage(item, 2, false, locale('en'));
-  assert.match(en, / URGENT/);
+  assert.match(en, / \*🚨 URGENT\*\n/);
   assert.match(en, /\(repeated 2 times\)/);
   assert.match(en, /Reply here\. If another question is open, start with #abcd/);
   const pt = buildMessage(item, 2, false, locale('pt-BR'));
-  assert.match(pt, / URGENTE/);
+  assert.match(pt, / \*🚨 URGENTE\*\n/);
   assert.match(pt, /\(repetido 2 vezes\)/);
   assert.match(pt, /Responda por aqui\./);
   assert.match(locale('en').message.replyQuote('#abcd'), /Reply by quoting this message/);

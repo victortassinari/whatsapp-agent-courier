@@ -123,6 +123,11 @@ test('interval, quiet hours, urgent and cap', async () => {
   const [normal, urgent] = [x.request('normal'), x.request('hurry', { urgent: true })];
   await x.run(2);
   assert.deepEqual([x.receipt(normal).reason, x.receipt(urgent).state], ['quiet_hours', 'sent']);
+  // Someone waits for these: they pass, and nothing calls them urgent.
+  const waited = [x.request('the answer', { replyTo: '1781103691000-0123456789abcdef' }), x.request('for now', { now: true })];
+  await x.run(3);
+  assert.deepEqual(waited.map((p) => x.receipt(p).state), ['sent', 'sent']);
+  assert.deepEqual(x.zap.sent.slice(-3).map((m) => m.text.includes('*🚨 URGENT*')), [true, false, false]);
   x.clock = new Date(2026, 5, 11, 12).getTime();
   writeJson(x.c.config, { dailyLimit: 1 });
   const other = x.request('above the cap');

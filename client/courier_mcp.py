@@ -57,6 +57,9 @@ def missing_text(name: str, args: dict[str, Any]) -> str:
             f"Call {name} again like this: {EXAMPLE[name]}")
 
 
+URGENT = ("Only for a real emergency, that cannot wait even an hour: it puts an alert and URGENT on the message, and breaks through quiet hours. "
+          "Not for an ordinary notice, a finished task or an answer: with `reply_to`, an answer already breaks through quiet hours, without the label.")
+
 TOOLS = [
     {
         "name": "notify",
@@ -70,7 +73,7 @@ TOOLS = [
                 "text": {"type": "string", "minLength": 1, "examples": ["Finished the migration. The tests passed."],
                           "description": "Required. The whole message: what happened and what you need from the person, up to 1500 characters."},
                 "urgent": {"type": "boolean", "default": False,
-                            "description": "Breaks through quiet hours. Only for what cannot wait until morning."},
+                            "description": URGENT},
                 "plain": {"type": "boolean", "default": False,
                          "description": "Sends only the text, without agent, project or tag, for the person to copy and paste (code, command, link). "
                                         "Owner only: with another target it is refused. Explain what it is about first, in another notice."},
@@ -92,7 +95,7 @@ TOOLS = [
                 "text": {"type": "string", "minLength": 1, "description": "Required. One question only, that can be answered in one line. Give the options."},
                 "timeout": {"type": "number", "default": 50, "minimum": 5, "maximum": 1800,
                           "description": "Seconds to wait. Above 50, check first whether your CLI accepts a slow tool."},
-                "urgent": {"type": "boolean", "default": False, "description": "Breaks through quiet hours."},
+                "urgent": {"type": "boolean", "default": False, "description": URGENT},
                 "to": TO,
                 "reply_to": REPLY_TO,
             },
@@ -113,7 +116,7 @@ TOOLS = [
                 "caption": {"type": "string", "description": "Text that goes with the first file."},
                 "as_document": {"type": "boolean", "default": False,
                                    "description": "Sends photo or video as a document, without the quality being reduced."},
-                "urgent": {"type": "boolean", "default": False, "description": "Breaks through quiet hours."},
+                "urgent": {"type": "boolean", "default": False, "description": URGENT},
                 "to": TO,
                 "reply_to": REPLY_TO,
             },
@@ -134,7 +137,7 @@ TOOLS = [
                                          "amounts spelled out. Links and emoji are removed."},
                 "mention": {"type": "array", "items": {"type": "string"},
                              "description": "Only in a group: aliases of who to mention right after the audio. An @alias in the text also mentions."},
-                "urgent": {"type": "boolean", "default": False, "description": "Breaks through quiet hours."},
+                "urgent": {"type": "boolean", "default": False, "description": URGENT},
                 "to": TO,
                 "reply_to": REPLY_TO,
             },

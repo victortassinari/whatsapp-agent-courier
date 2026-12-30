@@ -76,7 +76,7 @@ FINAL = {"sent", "refused", "failed", "expired"}
 LONG_WAIT = {"quiet_hours", "daily_limit", "disconnected", "no_target", "no_login", "no_contacts", "courier_stopped",
                 "target_changed", "wrong_account", "send_problem", "group_no_access", "number_not_on_whatsapp", "bot_blocked", "bot_not_started"}
 EXPLANATION = {
-    "quiet_hours": "it is quiet hours; it goes out when they end (urgent=true breaks through quiet hours)",
+    "quiet_hours": "it is quiet hours; it goes out when they end (if someone is waiting for it, answer their message with `reply_to`, which passes; urgent only for a real emergency)",
     "daily_limit": "the daily message limit was reached",
     "disconnected": "the courier has no connection to WhatsApp and retries by itself; if it lasts, the owner can see why with `npm run doctor`",
     "courier_stopped": "the courier stopped and could not be started again; the owner can run `npm run start`",
@@ -489,7 +489,7 @@ class Client:
         """Targets that reach the owner outside the default account. With a single account there is none to choose."""
         return [str(n) for x in self._state_accounts() if not x.get("primary") for n in x.get("names") or []]
 
-    def _enqueue(self, kind: str, text: str, urgent: bool, to: str | None = None, plain: bool = False, reply_to: str | None = None) -> dict[str, Any]:
+    def _enqueue(self, kind: str, text: str, urgent: bool, to: str | None = None, plain: bool = False, reply_to: str | None = None, now: bool = False) -> dict[str, Any]:
         to, answering = self._answering(to, reply_to)
         if plain and not self._is_owner(to):
             raise CourierError("REFUSED: a message without a signature only goes to the owner. In a group and to someone else, the signature says who wrote it. "
@@ -508,7 +508,7 @@ class Client:
             "id": f"{int(self.now() * 1000):013d}-{secrets.token_hex(4)}",
             "tag": "#" + "".join(secrets.choice(TAG_ALPHABET) for _ in range(4)),
             "type": kind, "text": text, "urgent": bool(urgent), "agent": self.agent, "project": self.project,
-            **self._check_recipient(to), **answering, **({"plain": True} if plain else {}),
+            **self._check_recipient(to), **answering, **({"plain": True} if plain else {}), **({"now": True} if now else {}),
         }
         write_json(self.folder / "outbox" / f"{request['id']}.json", request)
         return request
@@ -727,9 +727,9 @@ class Client:
         return f"{base}NOT sent yet, kept in the queue: {why}."
 
     def notify(self, text: str, urgent: bool = False, wait: float = 45, should_stop: Callable[[], bool] = lambda: False,
-               to: str | None = None, plain: bool = False, reply_to: str | None = None) -> dict[str, Any]:
+               to: str | None = None, plain: bool = False, reply_to: str | None = None, now: bool = False) -> dict[str, Any]:
         """Sends a notice and tells the truth about the send. `plain`: text only, without agent, project or tag, for the owner to copy."""
-        request = self._enqueue("notice", text, urgent, to, plain, reply_to)
+        request = self._enqueue("notice", text, urgent, to, plain, reply_to, now)
         id_, r, merged = self._wait_receipt(request["id"], wait, should_stop)
         return {"id": id_, "sent": r.get("state") == "sent", "accepted": self._accepted(r), "message": self._phrase(r, merged)}
 

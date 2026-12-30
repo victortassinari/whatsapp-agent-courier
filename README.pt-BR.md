@@ -163,7 +163,7 @@ Leia também [SECURITY.md](SECURITY.md) e os [riscos conhecidos](docs/reference.
 | --- | --- |
 | mensagens por dia | sem limite; defina `dailyLimit` para ter um |
 | intervalo entre elas | 20 segundos |
-| silêncio | das 22:00 às 07:00; só o urgente passa |
+| silêncio | das 22:00 às 07:00; só respostas e o urgente passam |
 | mesmo texto repetido em 30 minutos | não é mandado de novo |
 
 Valem para cada conta em separado e mudam em `config.json`, na pasta de dados ([como](docs/reference.md#limits)). Eles protegem a conta: não aumente sem motivo.

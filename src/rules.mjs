@@ -91,9 +91,11 @@ export function counterOfDay(counter, now = new Date()) {
 /** Can it send now? Returns null if it can, or the reason for waiting. */
 export function waitReason(item, { config, counter, now = new Date() }) {
   const c = counterOfDay(counter, now);
-  const limit = config.dailyLimit === null ? Infinity : config.dailyLimit + (item.urgent ? config.urgentReserve : 0);
+  // Someone waits for it: it passes like an urgent one, without being called urgent.
+  const passes = item.urgent || item.now;
+  const limit = config.dailyLimit === null ? Infinity : config.dailyLimit + (passes ? config.urgentReserve : 0);
   if (c.sent >= limit) return 'daily_limit';
-  if (!item.urgent && inQuietHours(config.quietHours, now)) return 'quiet_hours';
+  if (!passes && inQuietHours(config.quietHours, now)) return 'quiet_hours';
   // Files of the same request go out almost together, as a person would; the limit counts each one.
   const interval = item.batch && item.batch === c.lastBatch ? 3 : config.minIntervalSeconds;
   // The clock module covers the case of the computer time going back.
@@ -133,7 +135,7 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER, owne
   if (!Array.isArray(mention) || mention.length > 20 || !mention.every(isAlias)) return { error: 'unreadable_request' };
   return {
     item: {
-      id: p.id, tag: p.tag, type: p.type, text, urgent: p.urgent === true,
+      id: p.id, tag: p.tag, type: p.type, text, urgent: p.urgent === true, now: p.now === true || (!!p.replyTo && !isGuest(p.to)),
       agent: clean(p.agent, 40) || 'Agent', project: clean(p.project, 60) || 'no project',
       created: Number(p.id.slice(0, 13)),
       ...(to ? { to } : {}),

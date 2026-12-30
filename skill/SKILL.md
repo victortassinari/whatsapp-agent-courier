@@ -27,7 +27,8 @@ each one rings someone's phone. Put everything in one message.
 
 - `text` is required and carries the whole message: what happened and what you need, in simple English, up to 1500 characters.
 - The agent name and the project name go in front on their own.
-- `urgent: true` passes the quiet hours. Only for what cannot wait until morning.
+- `urgent: true` puts an alert and URGENT on the message, and passes the quiet hours. Only for a real emergency, that cannot wait even an hour: something is
+  broken, being lost or about to expire. Never for an ordinary notice, a finished task or an answer. An answer with `reply_to` passes the quiet hours by itself.
 - `to`: leave it out, and the notice goes through the account the owner chose. If they ask for one ("on Telegram"), use its alias, from `accounts` in `status`.
 - `plain: true` sends only the text, to copy and paste (a command, a link). Before it, explain in another notice what it is about.
 - `reply_to`: when answering a message you read, its `id`. It quotes the message and goes back to where it came from, without `to`.
