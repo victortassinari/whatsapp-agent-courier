@@ -184,7 +184,8 @@ export function conversationsOf(c, account = { alias: MAIN_ACCOUNT, network: 'wh
     }
     if (!isAlias(alias) || ownerOnly.includes(alias) || Object.hasOwn(c.accounts ?? {}, alias)) { error('alias'); continue; }
     if (typeof x?.project !== 'string' || !x.project.trim()) { error('project'); continue; }
-    const base = { alias, type: x.type, project: x.project.replace(/\s+/g, ' ').trim().slice(0, 60) };
+    const label = typeof x.name === 'string' ? x.name.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().slice(0, 100) : '';
+    const base = { alias, type: x.type, project: x.project.replace(/\s+/g, ' ').trim().slice(0, 60), ...(label ? { label } : {}) };
     if (x.type === 'person') {
       const number = clean(x[field]);
       if (!number || same(number, owner)) { error(number ? field : `${field} (${hint})`); continue; }

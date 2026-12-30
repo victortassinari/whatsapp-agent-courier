@@ -176,8 +176,9 @@ export class Service {
         quietHours: config.quietHours,
         quietNow: inQuietHours(config.quietHours, new Date(this.now())),
         owner: this.owner,
-        conversations: this.conversations.map((x) => ({ alias: x.alias, type: x.type, project: x.project, ready: typeof this.#addressFor(x) === 'string',
-          ...(x.type === 'group' ? { participants: x.participants.map((p) => p.alias) } : {}) })),
+        conversations: this.conversations.map((x) => ({ alias: x.alias, type: x.type, project: x.project, ...(x.label ? { label: x.label } : {}), ready: typeof this.#addressFor(x) === 'string',
+          ...(x.type === 'group' ? { participants: x.participants.map((p) => p.alias) } : {}),
+          people: x.participants.map(({ alias, role, permission }) => ({ alias, role, permission })) })),
         problem: this.problem ?? this.badList,
         voice: true, // this courier can send a voice message: the client checks before paying for one
         contacts: this.badList ? (this.contacts ? 'using_previous_list' : 'no_list') : 'ok',
@@ -448,9 +449,9 @@ export class Service {
         id: item.id, tag: item.tag, type: item.type, agent: item.agent, project: item.project, ...(item.to ? { to: item.to } : {}),
         ...(item.mention ? { mention: item.mention } : {}), key: repeatKey(item), times: 1, attempts: 0,
       }),
-      reason: null, updated: this.now(), ...extra, state, ...(this.account === MAIN_ACCOUNT ? {} : { account: this.account }),
+      reason: null, updated: this.now(), ...extra, state, ...(this.account === MAIN_ACCOUNT ? {} : { account: this.account, network: this.engine.network }),
     };
-    if (this.account === MAIN_ACCOUNT) delete next.account;
+    if (this.account === MAIN_ACCOUNT) { delete next.account; delete next.network; }
     const { receipts } = this.shared;
     if (before) receipts[receipts.indexOf(before)] = next;
     else receipts.push(next);
@@ -482,6 +483,7 @@ export class Service {
     const r = this.shared.receipts.find((x) => x.id === item.id);
     const holder = r && (r.account ?? MAIN_ACCOUNT);
     if (holder && this.shared.live().includes(holder)) return holder === this.account;
+    if (!item.to && this.shared.live().includes(item.account)) return item.account === this.account;
     if (!item.to) return this.primary;
     if (this.names.includes(item.to) || this.conversations.some((x) => x.alias === item.to)) return true;
     return this.primary && !this.elsewhere.includes(item.to);
@@ -544,6 +546,7 @@ export class Service {
       return;
     }
     const conv = this.conversations.find((x) => x.alias === item.to);
+    if (item.account && item.account !== this.account) { this.#finish(item, 'refused', { reason: 'unknown_recipient' }); return; }
     if (item.plain && !this.#toOwner(item.to)) { this.#finish(item, 'refused', { reason: 'plain_owner_only' }); return; }
     if (item.mention && !(conv?.type === 'group' && item.mention.every((a) => conv.participants.some((p) => p.alias === a)))) {
       this.#finish(item, 'refused', { reason: 'unknown_mention' });
@@ -641,7 +644,7 @@ export class Service {
     // The missing signature is saved before the audio leaves: if the courier crashes halfway, it still goes. In the owner's conversation there is
     // none: only the owner and the agents are there, and quoting the audio is enough to answer.
     const signs = isSpeech && !!conv;
-    this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId, ...(signs ? { signature: 'missing' } : {}) });
+    this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId, ...(item.replyTo ? { quoted: !!this.#quoteFor(item, conv) } : {}), ...(signs ? { signature: 'missing' } : {}) });
     const inGroup = conv?.type === 'group';
     const { text, mentions } = this.engine.compose(buildMessage(item, receipt.times, inGroup, this.#L()), inGroup ? conv.participants : [], (n) => this.addresses.canonical(n), { plain: item.plain });
     const quote = this.#quoteFor(item, conv);

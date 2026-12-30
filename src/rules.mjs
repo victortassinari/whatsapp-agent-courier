@@ -135,6 +135,8 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER, owne
       ...(to ? { to } : {}),
       ...(plain ? { plain } : {}),
       ...(p.replyTo ? { replyTo: p.replyTo } : {}),
+      // The answer to the owner leaves by the account they wrote to, whatever the default is now.
+      ...(isAlias(p.account) && !to ? { account: p.account } : {}),
       ...(mention.length ? { mention } : {}),
       ...(file && {
         file: { name: file.name, size: file.size, sha256: file.sha256, asDocument: file.asDocument === true },

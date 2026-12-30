@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command line for WhatsApp notices, with the same commands as MCP.
+"""Command line for WhatsApp and Telegram notices, with the same commands as MCP.
 
   python courier.py notify "finished the migration" [--urgent] [--plain]   (--plain: text only, no signature, to copy)
   python courier.py ask "can I go with option B?" [--timeout 600]
@@ -7,7 +7,12 @@
   python courier.py speak "finished the migration" [--to team] [--urgent]   (voice message; --mention ana, in a group)
   python courier.py read
   python courier.py listen [--once] [--timeout 600] [--inbox]   (waits for messages; one JSON line per message)
+  python courier.py listen --account telegram   (every message of one account, whoever it is for)
+  python courier.py accounts [--json]            (the accounts and how each one is)
+  python courier.py conversations [--json] [--account telegram]   (who can be written to, and what each person may do)
   python courier.py status
+
+notify, ask, send and speak take --to <alias> and --reply-to <id of a received message>, which quotes it and goes where it came from.
   python courier.py clean-received --days 30     (deletes received files; nothing is deleted by itself)
 
 Exit 0: done. 1: not sent or no reply. 2: refused or courier unavailable.
@@ -50,9 +55,17 @@ def main() -> int:
     o = sub.add_parser("listen", help="waits for messages for this agent and prints one JSON line per message")
     o.add_argument("--once", action="store_true", help="exits after the first: works as a background job that wakes the session")
     o.add_argument("--timeout", type=float, help="seconds before giving up (default: no limit)")
-    o.add_argument("--inbox", action="store_true", help="besides this agent and project, the ones that do not say who they are for")
+    which = o.add_mutually_exclusive_group()
+    which.add_argument("--account", help="every message of this account, whoever it is for; each line says `conversation` and `for`")
+    which.add_argument("--inbox", action="store_true", help="besides this agent and project, the ones that do not say who they are for")
     for x in (a, p, e, s):
         x.add_argument("--to", help="alias of another conversation in contacts.json (default: the owner)")
+        x.add_argument("--reply-to", metavar="ID", help="`id` of the received message this answers: quotes it, in the conversation it came from")
+    n = sub.add_parser("accounts", help="the accounts: channel and state, without numbers")
+    v = sub.add_parser("conversations", help="the conversations, and what each person in them may do")
+    v.add_argument("--account", help="only the ones of this account")
+    for x in (n, v):
+        x.add_argument("--json", action="store_true", help="for programs")
     sub.add_parser("read", help="new replies")
     sub.add_parser("status", help="courier status")
     args = ap.parse_args()
@@ -60,25 +73,35 @@ def main() -> int:
     try:
         client = Client(args.agent or agent_name(), args.project or project_name())
         if args.command == "notify":
-            r = client.notify(args.text, args.urgent, to=args.to, plain=args.plain)
+            r = client.notify(args.text, args.urgent, to=args.to, plain=args.plain, reply_to=args.reply_to)
             print(r["message"])
             return 0 if r["sent"] else 1
         if args.command == "ask":
-            r = client.ask(args.text, args.timeout, args.urgent, to=args.to)
+            r = client.ask(args.text, args.timeout, args.urgent, to=args.to, reply_to=args.reply_to)
             print(r["message"])
             return 0 if r["reply"] is not None else 1
         if args.command == "speak":
-            r = client.speak(args.text, args.urgent, to=args.to, mention=args.mention)
+            r = client.speak(args.text, args.urgent, to=args.to, mention=args.mention, reply_to=args.reply_to)
             print(r["message"])
             return 0 if r["sent"] else 1
         if args.command == "send":
-            r = client.send_files(args.paths, args.caption, args.as_document, args.urgent, wait=300, to=args.to)
+            r = client.send_files(args.paths, args.caption, args.as_document, args.urgent, wait=300, to=args.to, reply_to=args.reply_to)
             print(r["message"])
             return 0 if r["sent"] else 1
         if args.command == "listen":
             # flush: the line has to reach the monitor before the message is marked as delivered.
-            n = client.listen(lambda line: print(line, flush=True), args.once, args.timeout, args.inbox, should_stop=parent_watch())
+            n = client.listen(lambda line: print(line, flush=True), args.once, args.timeout, args.inbox, should_stop=parent_watch(), account=args.account)
             return 0 if n else 1
+        if args.command in ("accounts", "conversations"):
+            found = client.accounts() if args.command == "accounts" else client.conversations(args.account)
+            if args.json:
+                print(json.dumps({args.command: found}, ensure_ascii=False))
+            elif args.command == "accounts":
+                print("\n".join(f"{x['id']}: {x['label']}, {x['state']}{', default' if x['default'] else ''}" for x in found) or "No accounts yet.")
+            else:
+                print("\n".join(f"{x['alias']}: {x['kind']}, account {x['account']}, project {', '.join(x['projects'])}: "
+                                + ", ".join(f"{p['alias']} ({'owner' if p['role'] == 'owner' else p['permission']})" for p in x["people"]) for x in found) or "No conversations yet.")
+            return 0
         if args.command == "clean-received":
             print(f"{client.clean_received(max(0, args.days))} file(s) deleted.")
             return 0

@@ -54,6 +54,7 @@ class FakeCourier(threading.Thread):
         self.reply_text: str | None = None
         self.requests: list[dict] = []
         self.conversations: list[dict] = []
+        self.accounts: list[dict] | None = None
         self.owner = "owner"
         self.copies: list[bytes] = []
         self.can_speak = True
@@ -71,7 +72,7 @@ class FakeCourier(threading.Thread):
         core.write_json(self.folder / "state.json", {
             "heartbeat": clock.now() * 1000, "connection": {"status": "connected", "reason": "connected", "since": 1.7e12},
             "sentToday": len(self.requests), "dailyLimit": 40, "owner": self.owner, "conversations": self.conversations,
-            "voice": self.can_speak})
+            "voice": self.can_speak, **({"accounts": self.accounts} if self.accounts is not None else {})})
         for p in sorted((self.folder / "outbox").glob("*.json")):
             request = core.read_json(p)
             if not request:
@@ -618,6 +619,108 @@ class Conversations(Base):
         self.assertIn("without changing any file", lines[0]["note"])
         self.assertIn('only in project "Demo"', lines[1]["note"])
         self.assertIn("do not start any work", lines[2]["note"])
+
+
+class Accounts(Base):
+    """More than one account, and the answer to a received message."""
+
+    def courier(self) -> FakeCourier:
+        k = super().courier()
+        on = {"connection": {"status": "connected", "reason": "connected"}, "paired": True, "sentToday": 1}
+        k.accounts = [{"alias": "whatsapp", "network": "whatsapp", "primary": True, "names": ["whatsapp"], **on},
+                      {"alias": "telegram", "network": "telegram", "primary": False, "names": ["telegram"], **on}]
+        k.conversations = [{"alias": "team", "type": "group", "project": "shop", "label": "Shop team", "account": "telegram", "participants": ["ana"],
+                            "people": [{"alias": "ana", "role": "participant", "permission": "read"}]}]
+        time.sleep(0.4)
+        return k
+
+    def client(self, agent: str = "Codex", project: str = "shop") -> core.Client:
+        return core.Client(agent, project, folder=self.folder)
+
+    def test_an_answer_goes_where_the_message_came_from(self) -> None:
+        k, c = self.courier(), self.client()
+        k.reply("from the bot", None, conversation="telegram", account="telegram", network="telegram", authority="owner")
+        owner = f"{k.last}"
+        k.reply("in the group", None, conversation="team", conversationType="group", account="telegram", network="telegram", authority="read")
+        time.sleep(0.3)
+        ids = {core.read_json(p)["text"]: p.stem for p in (self.folder / "replies").glob("*.json")}
+        self.assertTrue(ids["from the bot"].startswith(owner))
+        # The id of a received message has 16 letters in the real courier.
+        for text, name in (("from the bot", "1750000000001-0123456789abcdef"), ("in the group", "1750000000002-0123456789abcdef")):
+            data = core.read_json(self.folder / "replies" / f"{ids[text]}.json")
+            core.write_json(self.folder / "replies" / f"{name}.json", {**data, "id": name})
+        c.notify("ok", reply_to="1750000000001-0123456789abcdef")
+        self.assertEqual((k.requests[-1].get("to"), k.requests[-1]["account"], k.requests[-1]["replyTo"]), (None, "telegram", "1750000000001-0123456789abcdef"))
+        c.notify("ok, team", reply_to="1750000000002-0123456789abcdef")
+        self.assertEqual((k.requests[-1]["to"], k.requests[-1].get("account")), ("team", None))
+        with self.assertRaisesRegex(core.CourierError, "the answer goes there"):
+            c.notify("wrong place", to="team", reply_to="1750000000001-0123456789abcdef")
+        with self.assertRaisesRegex(core.CourierError, "no longer kept"):
+            c.notify("lost", reply_to="1750000000003-0123456789abcdef")
+        with self.assertRaisesRegex(core.CourierError, "reply_to"):
+            c.notify("bad", reply_to="../x")
+
+    def test_other_accounts_are_targets_and_unknown_ones_are_not(self) -> None:
+        k, c = self.courier(), self.client()
+        c.notify("hi", to="telegram")
+        self.assertEqual(k.requests[-1]["to"], "telegram")
+        with self.assertRaisesRegex(core.CourierError, "telegram"):
+            c.notify("hi", to="nobody")
+
+    def test_says_accepted_by_telegram_never_delivered(self) -> None:
+        k, c = self.courier(), self.client()
+        k.receipt = {"state": "sent", "confirmation": "confirmed", "network": "telegram"}
+        r = c.notify("hi", to="telegram")
+        phrase = next(v for v in r.values() if isinstance(v, str) and v.startswith("Sent"))
+        self.assertIn("accepted by Telegram", phrase)
+
+    def test_accounts_and_conversations_for_programs(self) -> None:
+        self.courier()
+        env = {**{x: v for x, v in os.environ.items() if not x.startswith(("COURIER_", "CLAUDE_"))}, "COURIER_DIR": str(self.folder), "COURIER_ENTRY": NOTHING}
+
+        def run(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, str(ROOT / "client" / "courier.py"), *args], capture_output=True, env=env, cwd=str(ROOT), timeout=60)
+        found = json.loads(run("accounts", "--json").stdout)["accounts"]
+        self.assertEqual([(x["id"], x["channel"], x["label"], x["state"], x["default"]) for x in found],
+                         [("whatsapp", "whatsapp", "WhatsApp", "connected", True), ("telegram", "telegram", "Telegram", "connected", False)])
+        listed = json.loads(run("conversations", "--json", "--account", "telegram").stdout)["conversations"]
+        self.assertEqual([(x["alias"], x["label"], x["kind"], x["account"], x["projects"]) for x in listed],
+                         [("telegram", "owner", "person", "telegram", ["*"]), ("team", "Shop team", "group", "telegram", ["shop"])])
+        self.assertEqual(listed[1]["people"], [{"alias": "ana", "role": "participant", "permission": "read"}])
+        self.assertNotEqual(run("conversations", "--account", "nobody").returncode, 0)
+
+    def test_states_without_pairing_and_stopped(self) -> None:
+        k, c = self.courier(), self.client()
+        k.accounts[1].update(paired=False, connection={"status": "disconnected", "reason": "no_login"})
+        time.sleep(0.4)
+        self.assertEqual([x["state"] for x in c.accounts()], ["connected", "needs_pairing"])
+        k.ended.set()
+        k.join()
+        core.write_json(self.folder / "state.json", {**core.read_json(self.folder / "state.json"), "heartbeat": 0})
+        self.assertEqual({x["state"] for x in c.accounts()}, {"off"})
+
+    def test_one_listener_receives_the_whole_account_and_takes_nothing_from_the_others(self) -> None:
+        k, c = self.courier(), self.client("Agent Tray", "tray")
+        seen: list[dict] = []
+        t = threading.Thread(target=lambda: c.listen(lambda line: seen.append(json.loads(line)), account="telegram", timeout=8, step=0.1), daemon=True)
+        t.start()
+        time.sleep(0.6)
+        with self.assertRaisesRegex(core.CourierError, "already listening to this account"):
+            self.client("Other", "tray").listen(lambda line: None, account="telegram", timeout=1)
+        with self.assertRaisesRegex(core.CourierError, "Unknown account"):
+            self.client("Other", "tray").listen(lambda line: None, account="nobody", timeout=1)
+        k.reply("main", None, conversation="owner", authority="owner", to={"agent": "Codex", "project": "shop"})
+        k.reply("bot", None, conversation="telegram", account="telegram", network="telegram", authority="owner", to={"agent": "Codex", "project": "shop"})
+        k.reply("group", None, conversation="team", conversationType="group", account="telegram", network="telegram", authority="read", to={"agent": "*", "project": "shop"})
+        t.join(12)
+        self.assertEqual([x["text"] for x in seen], ["bot", "group"])
+        self.assertEqual({(x["account"], x["channel"]) for x in seen}, {("telegram", "telegram")})
+        self.assertEqual([x["conversation"] for x in seen], ["telegram", "team"])
+        self.assertEqual(seen[0]["for"], {"agent": "Codex", "project": "shop"})
+        mine: list[dict] = []
+        self.client().listen(lambda line: mine.append(json.loads(line)), timeout=3, step=0.1)
+        self.assertEqual([x["text"] for x in mine], ["main", "bot", "group"])
+        self.assertNotIn("for", mine[0])
 
 
 class Audio(Base):
