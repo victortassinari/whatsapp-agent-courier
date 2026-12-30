@@ -98,6 +98,15 @@ Start with everyone on read.`,
       },
       notConfirmed: (code) => `Not everyone was confirmed (${code}). Running it again is safe: whoever is already in stays as is.`,
     },
+    makeAdmin: {
+      results: {
+        done: 'Done: this person is now an admin of the group.',
+        group: 'There is no group with this alias in contacts.json.',
+        person: 'This person is not a participant of the group in contacts.json, or the number has not been verified yet.',
+        refused: 'WhatsApp refused. The person must be in the group, and the second number must be an admin of it.',
+      },
+      notConfirmed: (code) => `Not confirmed (${code}). Running it again is safe.`,
+    },
     createGroup: {
       refused: (reason) => `Nothing was created: ${reason}.`,
       reasons: {
@@ -388,6 +397,15 @@ Comece com todos em leitura.`,
         refused: 'o WhatsApp recusou pôr essa pessoa',
       },
       notConfirmed: (code) => `Nem todos foram confirmados (${code}). Pode rodar de novo: quem já está dentro fica como está.`,
+    },
+    makeAdmin: {
+      results: {
+        done: 'Pronto: essa pessoa agora é admin do grupo.',
+        group: 'Não há grupo com esse apelido em contacts.json.',
+        person: 'Essa pessoa não é participante do grupo em contacts.json, ou o número ainda não foi conferido.',
+        refused: 'O WhatsApp recusou. A pessoa precisa estar no grupo, e o segundo número precisa ser admin dele.',
+      },
+      notConfirmed: (code) => `Não foi confirmado (${code}). Pode rodar de novo.`,
     },
     createGroup: {
       refused: (reason) => `Nada foi criado: ${reason}.`,

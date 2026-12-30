@@ -203,6 +203,7 @@ export class Service {
     await this.#attemptAsync('groups', () => this.#groupsIfAsked());
     await this.#attemptAsync('create_group', () => this.#createGroupIfAsked());
     await this.#attemptAsync('add_members', () => this.#addMembersIfAsked());
+    await this.#attemptAsync('make_admin', () => this.#makeAdminIfAsked());
     if (!this.connected) {
       const opening = ['connecting', 'opening'].includes(this.connection.reason) && this.now() - this.started < 60_000;
       this.#attempt('queue', () => this.#markWaiting(opening ? 'connecting' : ['no_login', 'no_contacts'].includes(this.connection.reason) ? this.connection.reason : 'disconnected'));
@@ -385,6 +386,27 @@ export class Service {
     } catch (e) {
       this.log('members_not_confirmed', { code: errorCode(e) });
       answer({ members, error: errorCode(e) });
+    }
+  }
+
+  /** `npm run make-admin`: only for who is in `contacts.json` as a participant of that group. Without a person, the owner. */
+  async #makeAdminIfAsked() {
+    const file = path.join(this.c.commands, 'make-admin');
+    if (!fs.existsSync(file) || !this.connected) return;
+    const { alias, person } = readJson(file, {}) ?? {};
+    fs.rmSync(file, { force: true });
+    const answer = (r) => writeJson(this.c.adminMade, { at: this.now(), ...r });
+    const group = readList(this.c.contacts).conversations?.find((x) => x.alias === alias && x.type === 'group');
+    if (!group) { answer({ result: 'group' }); return; }
+    const who = person ? group.participants.find((p) => p.alias === person)?.number : this.contacts.notifyTo;
+    const number = who && this.addresses.canonical(who);
+    if (!number) { answer({ result: 'person' }); return; }
+    try {
+      const status = await this.engine.makeAdmin(group.id, addressOf(number));
+      if (status !== '200') this.log('admin_refused', { status });
+      answer({ result: status === '200' ? 'done' : 'refused' });
+    } catch (e) {
+      answer({ error: errorCode(e) });
     }
   }
 

@@ -65,7 +65,7 @@ If it restarts, it continues where it stopped. Only a drop at the moment of deli
 [contacts.example.json](../contacts.example.json). It takes effect right away.
 
 **A new group, with only you:** with the courier running, `npm run create-group -- my-group my-project "Group name"`. It creates the group, adds you and
-writes the entry in `contacts.json`. Add other people in `participants` and run `npm run add-members -- my-group`, or add them from the phone. If your privacy settings require an invite, the command says so.
+writes the entry in `contacts.json`. Add other people in `participants` and run `npm run add-members -- my-group`, or run `npm run make-admin -- my-group` to become an admin and add them from your phone. If your privacy settings require an invite, the command says so.
 
 **A group that already exists:** put the second number in it, from the phone; `npm run groups` shows the `id`.
 

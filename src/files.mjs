@@ -49,6 +49,8 @@ export function paths(dir = defaultDir()) {
     groupCreated: path.join(dir, 'group-created.json'),
     // The answer to `npm run add-members`, with aliases only, deleted as soon as it is read.
     membersAdded: path.join(dir, 'members-added.json'),
+    // The answer to `npm run make-admin`, deleted as soon as it is read.
+    adminMade: path.join(dir, 'admin-made.json'),
     contacts: path.join(dir, 'contacts.json'),
     // The voice key, written by the owner, and what the voice cost. Only the client opens them; here, only the migration carries them along.
     voice: path.join(dir, 'voice.env'),

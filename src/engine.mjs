@@ -429,6 +429,13 @@ export class Engine {
     return addresses.map((_, i) => String(r[i]?.status ?? 'no_answer'));
   }
 
+  /** Makes someone who is in the group an admin of it. Returns the server's answer: `200`, or the reason. */
+  async makeAdmin(id, address) {
+    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    const r = await this.#withTimeout(this.socket.groupParticipantsUpdate(id, [address], 'promote'));
+    return String(r[0]?.status ?? 'no_answer');
+  }
+
   /** Numbers of a group's participants; null in place of whoever the server does not give the number for. */
   async participants(id) {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');

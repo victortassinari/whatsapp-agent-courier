@@ -76,6 +76,7 @@ export class FakeWhatsapp {
         if (server.failAdd) throw new Boom('rate', { statusCode: 429 });
         const g = server.groups.get(id);
         if (action === 'add' && !server.inviteOnly) g.participants.push(...participants.map((p) => ({ id: p, phoneNumber: p })));
+        if (action === 'promote') g.participants.filter((p) => participants.includes(p.id)).forEach((p) => { p.admin = 'admin'; });
         return participants.map((jid) => ({ jid, status: server.inviteOnly ? '403' : '200' }));
       },
       groupFetchAllParticipating: async () => Object.fromEntries(server.groups),
