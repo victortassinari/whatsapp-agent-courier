@@ -203,6 +203,7 @@ export async function createGroup({ dir, account, alias, project, name, say = co
   if (d.error) { say(G.notConfirmed(d.error)); return 1; }
   say(d.saved ? G.saved(alias) : G.notSaved);
   if (!d.ownerIn) say(G.ownerOut);
+  else if (!d.ownerAdmin) say(G.ownerNotAdmin(alias));
   return d.saved && d.ownerIn ? 0 : 1;
 }
 

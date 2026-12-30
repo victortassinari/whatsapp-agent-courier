@@ -365,7 +365,7 @@ export class Service {
   }
 
   /**
-   * `npm run create-group`: creates a group with only the owner and adds it to `contacts.json`. The request is deleted before creating,
+   * `npm run create-group`: creates a group with only the owner, as an admin, and adds it to `contacts.json`. The request is deleted before creating,
    * so there are never two groups.
    */
   async #createGroupIfAsked() {
@@ -390,7 +390,11 @@ export class Service {
     // From here on the group exists: a failure is told as such, never as "nothing was created".
     const saved = this.#attempt('save_group', () => saveNewGroup(this.c.contacts, { ...asked, id }, this.account)) === true;
     const numbers = await this.engine.participants(id).catch(() => []);
-    answer({ saved, ownerIn: numbers.some((n) => this.addresses.matches(n, notifyTo) === true) });
+    const ownerIn = numbers.some((n) => this.addresses.matches(n, notifyTo) === true);
+    // Without this, only the second number could add people. A refusal does not undo the group: `npm run make-admin` tries again.
+    const ownerAdmin = ownerIn && (await this.engine.makeAdmin(id, this.engine.addressOf(owner)).catch(errorCode)) === '200';
+    if (ownerIn && !ownerAdmin) this.log('owner_not_admin', {});
+    answer({ saved, ownerIn, ownerAdmin });
   }
 
   /**

@@ -95,7 +95,7 @@ primeiro comando quem acha é o seu terminal.
 | `npm run doctor` | diz se login, destino e conversas estão certos, sem enviar nada |
 | `npm run start`, `npm run stop` | liga neste terminal; desliga, e os agentes não religam sozinhos |
 | `npm run groups` | mostra os grupos do segundo número, com o id |
-| `npm run create-group -- <apelido> <projeto> "<nome>"` | cria um grupo só com você e o acrescenta a `contacts.json` |
+| `npm run create-group -- <apelido> <projeto> "<nome>"` | cria um grupo só com você, já como admin, e o acrescenta a `contacts.json` |
 | `npm run add-members -- <apelido>` | põe no grupo quem está em `participants` e ainda não entrou |
 | `npm run make-admin -- <apelido> [pessoa]` | torna alguém admin do grupo; sem a pessoa, você |
 | `npm run courier -- <comando>` | notify, ask, send, speak, read, contas, conversas e estado pelo terminal |

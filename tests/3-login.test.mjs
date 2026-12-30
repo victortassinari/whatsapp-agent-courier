@@ -208,6 +208,10 @@ test('create group: only with the owner, goes into contacts.json and a bad reque
   assert.deepEqual(Object.keys(conversations), ['team', 'cargo'], 'the rest of the file stays');
   assert.deepEqual(conversations.cargo, { type: 'group', name: 'Cargo', id: [...zap.groups.keys()][0], project: 'demo', participants: [{ alias: 'rita', number: owner, role: 'owner' }] });
   assert.ok(!fs.existsSync(c.groupCreated) && !fs.existsSync(path.join(c.commands, 'create-group')));
+  assert.equal([...zap.groups.values()][0].participants[0].admin, 'admin', 'the owner can add people from the phone');
+  zap.failPromote = true;
+  assert.equal(await ask('plain'), 0, 'the group stays, even when the owner could not become an admin');
+  assert.match(said.at(-1), /npm run make-admin -- plain/);
   zap.inviteOnly = true;
   assert.equal(await ask('other'), 1, 'created, but the owner stayed out');
   assert.match(said.at(-1), /require an invite/);
@@ -215,7 +219,7 @@ test('create group: only with the owner, goes into contacts.json and a bad reque
   assert.equal(await ask('third'), 1);
   assert.match(said.at(-1), /not confirmed/);
   assert.ok(!('third' in readJson(c.contacts).conversations));
-  assert.equal(zap.groups.size, 2, 'one request, one group');
+  assert.equal(zap.groups.size, 3, 'one request, one group');
   assert.equal(await stop({ dir, say: () => {} }), 0);
   assert.equal(await running, 0);
   assert.equal(zap.sent.length, 0);

@@ -90,8 +90,9 @@ any project) and `people`, each with `alias`, `role` and `permission`. Neither h
 `npm run setup` registers them. By hand, they are entries in `conversations`, in `contacts.json`, as in
 [contacts.example.json](../contacts.example.json). It takes effect right away.
 
-**A new group, with only you:** with the courier running, `npm run create-group -- my-group my-project "Group name"`. It creates the group, adds you and
-writes the entry in `contacts.json`. Add other people in `participants` and run `npm run add-members -- my-group`, or run `npm run make-admin -- my-group` to become an admin and add them from your phone. If your privacy settings require an invite, the command says so.
+**A new group, with only you:** with the courier running, `npm run create-group -- my-group my-project "Group name"`. It creates the group, adds you as an
+admin and writes the entry in `contacts.json`. Add other people from your phone, or in `participants` followed by `npm run add-members -- my-group`. Either way,
+only who is in `participants` is heard. In a group created before this, `npm run make-admin -- my-group` makes you an admin. If your privacy settings require an invite, the command says so.
 
 **A group that already exists:** put the second number in it, from the phone; `npm run groups` shows the `id`.
 
