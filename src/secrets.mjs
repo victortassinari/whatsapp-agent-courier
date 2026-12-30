@@ -15,12 +15,17 @@ function validCpf(d) {
   return true;
 }
 
+/** A web link, up to the first space. One with user and password in the address is not taken as a link: it stays under the rules. */
+const LINK = /https?:\/\/(?![^\s/?#]*@)[^\s<>"]+/gi;
+
 /** Returns the kind of secret found (never the value), or null. `file` skips the rules too generic for files.
- *  `noFilter`: the message goes only to the owner, who turned the check off in their own conversation. It is never off in the others. */
-export function findSecret(text, { file = false, noFilter = false } = {}) {
+ *  `noFilter`: the message goes only to the owner, who turned the check off in their own conversation. It is never off in the others.
+ *  `allowLinks`: the owner lets web links through, in any conversation. The text around them is still checked. */
+export function findSecret(text, { file = false, noFilter = false, allowLinks = false } = {}) {
   if (noFilter) return null;
   // Full-width and invisible characters are no disguise.
-  const t = String(text).normalize('NFKC').replace(/[\u200b-\u200f\u2060\ufeff\u00ad]/g, '');
+  let t = String(text).normalize('NFKC').replace(/[\u200b-\u200f\u2060\ufeff\u00ad]/g, '');
+  if (allowLinks && !file) t = t.replace(LINK, '-');
   for (const { name, messageOnly, re } of RULES) if (!(file && messageOnly) && re.test(t)) return name;
   if (/(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)/.test(t)) return 'CPF';
   // In a file, 11 loose digits are usually a phone or a code: only the punctuated CPF, checked above, counts there.

@@ -263,6 +263,24 @@ class Sending(Base):
         with self.assertRaisesRegex(core.CourierError, "REFUSED"):
             cli.notify(password, to="team")
 
+    def test_allow_links_only_lets_links_through(self) -> None:
+        c = self.courier()
+        c.conversations = [{"alias": "team", "type": "group", "project": "demo"}]
+        time.sleep(0.5)
+        cli = core.Client("Codex", "demo", folder=self.folder)
+        links = json.loads((Path(__file__).parent / "secret-vectors.json").read_text(encoding="utf-8"))["links"]
+        for value in (None, False, "true", 1):
+            core.write_json(self.folder / "config.json", {} if value is None else {"allowLinks": value})
+            for parts in links["accept"]:
+                with self.assertRaisesRegex(core.CourierError, "REFUSED"):
+                    cli.notify("".join(parts), to="team")
+        core.write_json(self.folder / "config.json", {"allowLinks": True})
+        for parts in links["accept"]:
+            self.assertTrue(cli.notify("".join(parts), to="team")["sent"])
+        for parts in links["refuse"]:
+            with self.assertRaisesRegex(core.CourierError, "REFUSED"):
+                cli.notify("".join(parts), to="team")
+
     def test_notify_without_text_teaches_how_to_call(self) -> None:
         """A light model already called without the field: the error says what came and shows the right call, without repeating the content."""
         c = self.courier()

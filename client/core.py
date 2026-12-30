@@ -246,14 +246,21 @@ def _valid_cpf(d: str) -> bool:
     return True
 
 
-def find_secret(text: str, file: bool = False, no_filter: bool = False) -> str | None:
+# A web link, up to the first space. One with user and password in the address is not taken as a link: it stays under the rules.
+_LINK = re.compile(r'https?://(?![^\s/?#]*@)[^\s<>"]+', re.IGNORECASE)
+
+
+def find_secret(text: str, file: bool = False, no_filter: bool = False, allow_links: bool = False) -> str | None:
     """Kind of secret found (never the value), or None. Same rules as `src/secrets.mjs`.
 
     `no_filter`: the message goes only to the owner, and they turned the check off in their own conversation. It is never off in the others.
+    `allow_links`: the owner lets web links through, in any conversation. The text around them is still checked.
     """
     if no_filter:
         return None
     t = re.sub("[\u200b-\u200f\u2060\ufeff\u00ad]", "", unicodedata.normalize("NFKC", text))
+    if allow_links and not file:
+        t = _LINK.sub("-", t)
     for name, message_only, rule in _RULES:
         if not (file and message_only) and rule.search(t):
             return name
@@ -462,6 +469,11 @@ class Client:
         config = read_json(self.folder / "config.json", {})
         return isinstance(config, dict) and config.get("filterOwnerSecrets") is False and self._is_owner(to)
 
+    def _allow_links(self) -> bool:
+        """Did the owner let web links through? Only `true`, written like that, turns it on."""
+        config = read_json(self.folder / "config.json", {})
+        return isinstance(config, dict) and config.get("allowLinks") is True
+
     def _check_recipient(self, to: str | None) -> dict[str, str]:
         """The `to` field of the request: empty for the owner, or the alias of a conversation the courier knows."""
         if to in self._account_names() or GUEST_ALIAS.fullmatch(to or ""):
@@ -487,7 +499,7 @@ class Client:
             raise CourierError("Empty text. Nothing was sent.")
         if len(text) > MAX_LENGTH:
             raise CourierError(f"Text with {len(text)} characters; the maximum is {MAX_LENGTH}. Summarize it. Nothing was sent.")
-        secret = find_secret(f"{self.agent} {self.project}\n{text}", no_filter=self._no_filter(to))
+        secret = find_secret(f"{self.agent} {self.project}\n{text}", no_filter=self._no_filter(to), allow_links=self._allow_links())
         if secret:
             raise CourierError(f"REFUSED: the text seems to contain a secret or personal data ({secret}). Nothing was sent or "
                             "saved. Rewrite it without the value and ask the owner to look in the terminal.")
@@ -515,7 +527,7 @@ class Client:
         if len(caption) > MAX_LENGTH:
             raise CourierError(f"Caption with {len(caption)} characters; the maximum is {MAX_LENGTH}. Nothing was sent.")
         no_filter = self._no_filter(to)
-        secret = find_secret(f"{self.agent} {self.project}\n{caption}", no_filter=no_filter)
+        secret = find_secret(f"{self.agent} {self.project}\n{caption}", no_filter=no_filter, allow_links=self._allow_links())
         if secret:
             raise CourierError(f"REFUSED: the caption seems to contain a secret or personal data ({secret}). Nothing was sent.")
         checked = []
