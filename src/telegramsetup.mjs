@@ -22,7 +22,7 @@ import { checkNewGroup, isAlias, readAccounts, readContacts, readList, saveAccou
 import { readStdin, use } from './courier.mjs';
 import { accountPaths, paths, readJson, writeJson } from './files.mjs';
 import { localeFor } from './locales.mjs';
-import { openCourier, runningNow, stepTest, waitFor, wrongSide } from './setup.mjs';
+import { openCourier, registerInAgents, runningNow, stepTest, talkAboutAgents, waitFor, wrongSide } from './setup.mjs';
 import { BotApi, isToken } from './telegram.mjs';
 
 export const DEFAULT_ACCOUNT = 'telegram';
@@ -33,7 +33,7 @@ const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const context = (dir, account) => {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
-  return { c, own: accountPaths(c, account), T: L.telegram.setup };
+  return { c, own: accountPaths(c, account), L, T: L.telegram.setup };
 };
 const stepCommand = (name, account) => `npm run telegram -- --step ${name}${account === DEFAULT_ACCOUNT ? '' : ` --account ${account}`}`;
 
@@ -120,8 +120,8 @@ export async function stepWait({ dir, account = DEFAULT_ACCOUNT, seconds = 180, 
 
 /** Step by step in a terminal. `ask` returns what was typed; `askSecret` does the same without showing it. `actions` is replaced in tests. */
 export async function talk({ dir, account = DEFAULT_ACCOUNT, ask, askSecret, say = console.log, base, actions = {} }) {
-  const a = { link: stepLink, wait: stepWait, test: stepTest, ...actions };
-  const { c, own, T } = context(dir, account);
+  const a = { link: stepLink, wait: stepWait, test: stepTest, register: registerInAgents, ...actions };
+  const { c, own, L, T } = context(dir, account);
   const yes = async (t, fallback = true) => { const r = (await ask(`${t} [${T.yesNo(fallback)}] `)).trim().toLowerCase(); return r ? /^[sy]/.test(r) : fallback; };
   const until = async (t, accept, help) => { for (;;) { const r = (await ask(t)).trim(); if (accept(r)) return r; say(help); } };
   const { next } = T;
@@ -150,6 +150,7 @@ export async function talk({ dir, account = DEFAULT_ACCOUNT, ask, askSecret, say
     const permission = group ? undefined : (await until(T.permissionPrompt, (r) => ['', 'read', 'execute'].includes(r), T.problems.permission)) || 'read';
     await linkUp(group ? 'group' : 'person', { alias, project, permission, ...(into ? { group: into } : {}) });
   }
+  await talkAboutAgents({ L, say, yes, register: a.register });
   say(T.done);
   return 0;
 }

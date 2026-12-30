@@ -317,7 +317,7 @@ export function stepConversation({ dir, input = '', say = console.log } = {}) {
 
 /** Step by step in a terminal. `ask(sentence)` returns what the person typed; `actions` is replaced in tests. */
 export async function talk({ dir, ask, say = console.log, actions = {} }) {
-  const a = { connect: stepConnect, wait: stepWait, test: stepTest, listGroups: async (c) => (await askCourier(c, 'groups', c.groups))?.groups ?? [], register: (args) => runPython('client/register.py', args, { stdio: 'inherit' })?.status ?? 2, ...actions };
+  const a = { connect: stepConnect, wait: stepWait, test: stepTest, listGroups: async (c) => (await askCourier(c, 'groups', c.groups))?.groups ?? [], register: registerInAgents, ...actions };
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
   const T = L.setup.talk;
@@ -368,15 +368,7 @@ export async function talk({ dir, ask, say = console.log, actions = {} }) {
     do { await registerTalking({ c, a, say, yes, until, L }); } while (await yes(T.registerAnother, false));
   }
 
-  say(T.agentsHeading);
-  const registered = await yes(T.agentsQuestion);
-  if (registered) {
-    const args = [];
-    if (await yes(T.skillQuestion)) args.push('--skill');
-    say(T.codexNotice);
-    if (await yes(T.codexQuestion, false)) args.push('--codex-headless');
-    if (a.register(args) !== 0) say(T.registerFailed);
-  }
+  const registered = await talkAboutAgents({ L, say, yes, register: a.register });
 
   say(T.done);
   say(T.leftToDo);
@@ -386,6 +378,21 @@ export async function talk({ dir, ask, say = console.log, actions = {} }) {
   say(T.openWhatsappWeekly);
   say(T.checkAnytime);
   return 0;
+}
+
+export const registerInAgents = (args) => runPython('client/register.py', args, { stdio: 'inherit' })?.status ?? 2;
+
+/** Offers to record the courier in the agents. The same for WhatsApp and Telegram. */
+export async function talkAboutAgents({ L, say, yes, register: run }) {
+  const T = L.setup.talk;
+  say(T.agentsHeading);
+  if (!await yes(T.agentsQuestion)) return false;
+  const args = [];
+  if (await yes(T.skillQuestion)) args.push('--skill');
+  say(T.codexNotice);
+  if (await yes(T.codexQuestion, false)) args.push('--codex-headless');
+  if (run(args) !== 0) say(T.registerFailed);
+  return true;
 }
 
 async function registerTalking({ c, a, say, yes, until, L }) {

@@ -1,13 +1,18 @@
 /** More than one account in the same process. */
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { DEFAULT_OWNER, numberDigest, readAccounts, readList, saveAccount } from '../src/contacts.mjs';
-import { use } from '../src/courier.mjs';
+import { stop, use } from '../src/courier.mjs';
 import { accountPaths, paths, readJson, writeJson } from '../src/files.mjs';
 import { Hub } from '../src/hub.mjs';
-import { stepNumbers } from '../src/setup.mjs';
+import { ROOT } from '../src/python.mjs';
+import { stepConnect, stepNumbers, stepWait } from '../src/setup.mjs';
+import * as telegram from '../src/telegramsetup.mjs';
 import { BOT, FakeTelegram, TOKEN } from './fake-telegram.mjs';
 import { FakeWhatsapp } from './fake-whatsapp.mjs';
 import { ACCOUNT, OWNER, deleteDir, newDir, receipt, replies, request, writeContacts, writePairing } from './helpers.mjs';
@@ -109,4 +114,45 @@ test('contacts.json: accounts, names and old files', () => {
     assert.throws(() => accountPaths(c, '../x'));
     assert.equal(fs.existsSync(path.join(dir, 'accounts')), false);
   } finally { deleteDir(dir); }
+});
+
+test('step by step, with the real commands: only Telegram, and then a WhatsApp besides it', async () => {
+  const dir = newDir();
+  const c = paths(dir);
+  const tg = await new FakeTelegram().listen();
+  const said = [];
+  const say = (t) => said.push(t);
+  process.env.COURIER_ENTRY = fileURLToPath(new URL('./fake-courier.mjs', import.meta.url));
+  process.env.FAKE_TELEGRAM = tg.base;
+  try {
+    writeJson(c.config, { quietHours: null });
+    assert.equal(await telegram.stepToken({ dir, input: TOKEN, base: tg.base, say }), 0);
+    assert.equal(await telegram.stepLink({ dir, say }), 0);
+    const code = /start=([a-z0-9]{12})/.exec(said.join('\n'))[1];
+    tg.receive(TG_OWNER, `/start ${code}`);
+    assert.equal(await telegram.stepWait({ dir, seconds: 20, say }), 0);
+    assert.equal(telegram.stepCheck({ dir, say }), 0, said.at(-1));
+    // In another process, without holding this one, where the fake server is.
+    const { stdout } = await promisify(execFile)(process.execPath, ['src/python.mjs', 'client/courier.py', 'notify', 'hello', '--to', 'telegram'], { cwd: ROOT, env: { ...process.env, COURIER_DIR: dir } });
+    assert.match(stdout, /accepted by Telegram/);
+    assert.equal(tg.sent.at(-1).params.chat_id, TG_OWNER);
+
+    const input = JSON.stringify({ send_from: '+5511922222222', notify_to: `+${OWNER}` });
+    assert.equal(stepNumbers({ dir, account: 'work', input, confirm: true, say }), 0, said.at(-1));
+    assert.equal(await stepConnect({ dir, account: 'work', say }), 0, said.at(-1));
+    assert.match(said.join('\n'), /ABCD-1234/);
+    // The fake phone belongs to another number: the courier refuses to use it, and only on that account.
+    assert.equal(await stepWait({ dir, account: 'work', seconds: 20, say }), 1);
+    const state = readJson(c.state);
+    assert.equal(state.accounts.find((a) => a.alias === 'work').problem, 'wrong_account');
+    assert.equal(state.accounts.find((a) => a.alias === 'telegram').connection.status, 'connected');
+    assert.doesNotMatch(fs.readFileSync(c.log, 'utf8'), /ABCD|55119|1000000002/);
+    assert.ok(!fs.readFileSync(c.log, 'utf8').includes(TOKEN.split(':')[1]));
+  } finally {
+    await stop({ dir, final: false, say });
+    delete process.env.COURIER_ENTRY;
+    delete process.env.FAKE_TELEGRAM;
+    tg.close();
+    deleteDir(dir);
+  }
 });

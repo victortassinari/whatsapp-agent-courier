@@ -1,6 +1,7 @@
 /**
  * The real courier, in its own process, connected to a fake WhatsApp. Never uses the network.
  * Usage: node tests/fake-courier.mjs --dir <test folder> [--auto] [--install] [--pair] [--reply]
+ * `--account` is the one `--pair` is for. FAKE_TELEGRAM is the address of the fake Bot API.
  * With FAKE_LOGIN_EXPIRED in the environment, the server refuses the saved login, as when a person disconnects the device.
  */
 import { start } from '../src/courier.mjs';
@@ -16,9 +17,10 @@ zap.refusesLogin = !!process.env.FAKE_LOGIN_EXPIRED;
 if (args.includes('--reply')) {
   zap.onSend = (m) => { if (m.text?.includes('Reply here')) setTimeout(() => zap.receive(OWNER, 'yes, option B'), 1000); };
 }
+const at = args.indexOf('--account');
 process.exitCode = await start({
-  dir, step: 300, auto: args.includes('--auto'), package: zap.package, notify: async () => true, pair: args.includes('--pair'),
+  dir, ...(at >= 0 ? { account: args[at + 1] } : {}), telegram: { base: process.env.FAKE_TELEGRAM ?? 'http://127.0.0.1:9', pollSeconds: 2, retry: 100 }, step: 300, auto: args.includes('--auto'), package: zap.package, notify: async () => true, pair: args.includes('--pair'),
   saveTarget: install, codeInFile: install,
   // Simulates the person typing the code on the phone.
-  say: (t) => { if (t.startsWith('Code')) setTimeout(() => zap.pair(), install ? 2500 : 1000); },
+  say: (t) => { if (/^(\[.*\] )?Code/.test(t)) setTimeout(() => zap.pair(), install ? 2500 : 1000); },
 });
