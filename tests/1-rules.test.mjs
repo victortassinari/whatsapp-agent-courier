@@ -114,6 +114,18 @@ test('secrets: same vectors as Python', () => {
   for (const t of v.accept) assert.equal(findSecret(t), null, `refused: ${t}`);
 });
 
+test('secrets: `allowLinks` lets web links through, and only them', () => {
+  for (const v of [undefined, null, 1, 'true', 'yes', false]) assert.equal(readConfig({ allowLinks: v }).allowLinks, false, String(v));
+  assert.equal(readConfig({ allowLinks: true }).allowLinks, true);
+  const v = JSON.parse(fs.readFileSync(new URL('./secret-vectors.json', import.meta.url), 'utf8')).links;
+  for (const parts of v.accept) {
+    assert.ok(findSecret(parts.join('')), 'refused by default');
+    assert.equal(findSecret(parts.join(''), { allowLinks: true }), null, `refused: ${parts[0]}`);
+  }
+  for (const parts of v.refuse) assert.ok(findSecret(parts.join(''), { allowLinks: true }), `passed: ${parts[0]}...`);
+  assert.ok(findSecret(['https://a.example/?t=AKIA', 'ABCDEFGHIJKLMNOP'].join(''), { file: true, allowLinks: true }), 'never in files');
+});
+
 test('atomic writing: reader never sees a half-written file', async () => {
   const target = path.join(dir, 'swap.json');
   writeJson(target, { n: -1, body: 'x'.repeat(50_000) });

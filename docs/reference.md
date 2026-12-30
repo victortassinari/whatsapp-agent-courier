@@ -144,6 +144,7 @@ Create `config.json` in the data folder with only what you want to change. It ta
   "keepDays": 14,
   "react": true,
   "filterOwnerSecrets": true,
+  "allowLinks": false,
   "language": "en",
   "replyWithVoice": [],
   "files": { "mediaMB": 64, "documentMB": 100, "receivedMB": 200, "perRequest": 10 }
@@ -157,6 +158,9 @@ Create `config.json` in the data folder with only what you want to change. It ta
 - `react`: the 👍 after delivering the message. If a file was missing, it does not react.
 - `filterOwnerSecrets: false` turns the secret filter off **only in the owner's conversation**, and never for `speak`. What passes stays in the WhatsApp history of the two
   numbers. In the other conversations the filter never turns off, and credential files are always refused.
+- `allowLinks: true` lets web links through **in every conversation**, even with a long code or token inside (a sign-in link, for example). Everyone in the
+  conversation can open them. The text around the link is still checked, a link with user and password in the address is still refused, and `speak` and the
+  content of files do not change.
 - The interval never goes below 10 seconds, even if the file asks for it.
 - `maxLength`: the longest text of one message, in characters, up to 3000. A longer one is refused.
 - A notice stuck in the queue for more than `expireHours` is dropped, with a receipt.

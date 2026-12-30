@@ -222,6 +222,15 @@ test('secret, with the filter off: only the owner conversation passes; a credent
   assert.deepEqual([states.none, states.rita.map((e) => (e === 'merged' ? 'sent' : e))], [passes, passes]);
 });
 
+test('allowLinks: a link with a long code goes to the group; a password next to it, never', async () => {
+  const link = `https://login.example.com/authorize?z-${'Ab3'.repeat(14)}`;
+  writeJson(x.c.config, { minIntervalSeconds: 1, allowLinks: true });
+  const extra = { created: x.clock, to: 'team' };
+  const ps = [x.request(`open ${link}`, extra), x.request(`open ${link} a password: abacate`, extra)];
+  await x.run(4);
+  assert.deepEqual(ps.map((p) => x.receipt(p).state), ['sent', 'refused']);
+});
+
 test('no access to the group: stays in the queue, warns once and the owner conversation continues', async () => {
   const { Boom } = await import('@hapi/boom');
   x.zap.failSend = (when, { jid }) => { if (jid === G1) throw new Boom('forbidden', { statusCode: 403 }); };

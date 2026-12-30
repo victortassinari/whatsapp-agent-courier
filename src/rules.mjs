@@ -23,6 +23,8 @@ export const DEFAULT_CONFIG = {
   react: true,
   /** Refuse a message that looks like a secret also in the owner's conversation. In the others the check is never turned off. */
   filterOwnerSecrets: true,
+  /** Let web links through in every conversation, even with a long code inside. Never in voice messages or in the content of files. */
+  allowLinks: false,
   /** Language of the messages people read: `en` or `pt-BR`. */
   language: 'en',
   /** Aliases of the conversations agents answer by voice. Only the client uses it, to fill in `reply_with`. */
@@ -52,6 +54,8 @@ export function readConfig(raw) {
     react: b.react !== false,
     // Only `false`, spelled like that, turns it off: a wrong value or a damaged file leaves it on.
     filterOwnerSecrets: b.filterOwnerSecrets !== false,
+    // Only `true`, spelled like that, turns it on.
+    allowLinks: b.allowLinks === true,
     language: b.language === 'pt-BR' ? 'pt-BR' : 'en',
     replyWithVoice: Array.isArray(b.replyWithVoice) ? b.replyWithVoice.filter(isAlias) : p.replyWithVoice,
     /** In bytes; in the configuration file, in MB: { "files": { "mediaMB": 64, "documentMB": 100, "receivedMB": 200 } }. */
