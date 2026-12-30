@@ -962,6 +962,8 @@ class Client:
                         continue  # it belongs to the session listening to the project; if it stops without delivering, it becomes this one's
                     age = self.now() - x.get("received", 0) / 1000
                     if not reader or age > days[reader] * 86_400 or (self.folder / "read" / f"{reader}.{x['id']}.json").exists():
+                        if reader and age > days[reader] * 86_400:
+                            self._mark_delivered(reader, x["id"])  # left out for good: the next start goes further back, and would deliver it as new
                         known.add(name)
                         continue
                     if not whole and x.get("inReplyTo") and age < 3:

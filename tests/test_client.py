@@ -692,6 +692,23 @@ class Accounts(Base):
         phrase = next(v for v in r.values() if isinstance(v, str) and v.startswith("Sent"))
         self.assertIn("accepted by Telegram", phrase)
 
+    def test_what_the_first_start_left_out_does_not_come_in_the_second(self) -> None:
+        k = self.courier()
+        two_days_ago = int((time.time() - 2 * 86_400) * 1000)
+        k.reply("old", None, conversation="team", received=two_days_ago, authority="owner")
+
+        def heard(account: str | None) -> list[str]:
+            seen: list[dict] = []
+            self.client("Agent Tray", "tray").listen(lambda line: seen.append(json.loads(line)), inbox=account is None, account=account, timeout=0.5, step=0.1)
+            return [x["text"] for x in seen]
+
+        for account in (None, "whatsapp"):
+            self.assertEqual(heard(account), [])
+        k.reply("while it was off", None, conversation="team", received=two_days_ago + 1000, authority="owner")
+        for account in (None, "whatsapp"):
+            self.assertEqual(heard(account), ["while it was off"], account)
+            self.assertEqual(heard(account), [])
+
     def test_accounts_and_conversations_for_programs(self) -> None:
         self.courier()
         env = {**{x: v for x, v in os.environ.items() if not x.startswith(("COURIER_", "CLAUDE_"))}, "COURIER_DIR": str(self.folder), "COURIER_ENTRY": NOTHING}
