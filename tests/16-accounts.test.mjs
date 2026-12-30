@@ -1,0 +1,112 @@
+/** More than one account in the same process. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { DEFAULT_OWNER, numberDigest, readAccounts, readList, saveAccount } from '../src/contacts.mjs';
+import { use } from '../src/courier.mjs';
+import { accountPaths, paths, readJson, writeJson } from '../src/files.mjs';
+import { Hub } from '../src/hub.mjs';
+import { stepNumbers } from '../src/setup.mjs';
+import { BOT, FakeTelegram, TOKEN } from './fake-telegram.mjs';
+import { FakeWhatsapp } from './fake-whatsapp.mjs';
+import { ACCOUNT, OWNER, deleteDir, newDir, receipt, replies, request, writeContacts, writePairing } from './helpers.mjs';
+
+const TG_OWNER = 1000000002;
+const wait = async (see, what) => { for (let i = 0; i < 400; i++) { const r = see(); if (r) return r; await new Promise((n) => { setTimeout(n, 25); }); } throw new Error(`it did not happen: ${what}`); };
+
+async function build(contacts) {
+  const dir = newDir();
+  const c = paths(dir);
+  const x = { dir, c, zap: new FakeWhatsapp(), tg: await new FakeTelegram().listen(), said: [] };
+  writeContacts(c, contacts);
+  writeJson(c.config, { language: 'en', quietHours: null });
+  writePairing(c);
+  const t = accountPaths(c, 'telegram');
+  writeJson(t.bot, { token: TOKEN, username: BOT.username });
+  writeJson(t.pairing, { salt: 's', target: numberDigest('s', String(TG_OWNER)), created: 1 });
+  x.hub = new Hub({ c, log() {}, notify: async () => true, say: (s) => x.said.push(s), package: x.zap.package, telegram: { base: x.tg.base, pollSeconds: 2, retry: 20 }, step: 50, pair: true, onCode: () => setTimeout(() => x.zap.pair(), 20) });
+  x.done = x.hub.run();
+  x.state = () => readJson(c.state, {});
+  x.account = (alias) => x.state().accounts?.find((a) => a.alias === alias);
+  x.on = (alias) => wait(() => x.account(alias)?.connection.status === 'connected' && x.account(alias)?.paired, `${alias} connected`);
+  x.sent = (p) => wait(() => receipt(c, p)?.state === 'sent' && receipt(c, p), 'sent');
+  x.end = async () => { x.hub.stop(); const code = await x.done; x.tg.close(); deleteDir(dir); return code; };
+  return x;
+}
+const BOTH = { accounts: { telegram: { type: 'telegram', owner_id: TG_OWNER } } };
+
+test('one of each: every message leaves by its own account', async () => {
+  const x = await build(BOTH);
+  try {
+    await x.on('whatsapp');
+    await x.on('telegram');
+    // The pause between two messages is real time here: forgetting the last one skips it.
+    const restNow = () => ['whatsapp', 'telegram'].forEach((a) => fs.rmSync(accountPaths(x.c, a).counter, { force: true }));
+    const byDefault = request(x.c, 'to the default');
+    const byTelegram = request(x.c, 'to the bot', { to: 'telegram' });
+    const r1 = await x.sent(byDefault);
+    const r2 = await x.sent(byTelegram);
+    assert.equal(r1.account, undefined);
+    assert.equal(r2.account, 'telegram');
+    assert.equal(x.zap.sent.filter((m) => m.text.includes('to the default')).length, 1);
+    assert.equal(x.zap.sent.filter((m) => m.text.includes('to the bot')).length, 0);
+    assert.equal(x.tg.sent.length, 1);
+
+    x.tg.receive(TG_OWNER, 'from telegram');
+    const heard = await wait(() => replies(x.c).find((r) => r.text === 'from telegram'), 'heard');
+    assert.deepEqual([heard.account, heard.network, heard.conversation, heard.authority], ['telegram', 'telegram', 'telegram', 'owner']);
+    x.zap.receive(OWNER, 'from whatsapp');
+    const other = await wait(() => replies(x.c).find((r) => r.text === 'from whatsapp'), 'heard');
+    assert.deepEqual([other.account, other.network, other.conversation], [undefined, undefined, DEFAULT_OWNER]);
+
+    // The default changes without restarting, and an answer still leaves by the account the message came from.
+    use({ dir: x.dir, account: 'telegram', say() {} });
+    await wait(() => x.account('telegram').primary, 'new default');
+    restNow();
+    const next = await x.sent(request(x.c, 'now by the bot'));
+    assert.equal(next.account, 'telegram');
+    const answer = await x.sent(request(x.c, 'answering', { replyTo: other.id, account: 'whatsapp' }));
+    assert.equal(answer.account, undefined);
+    assert.ok(x.zap.sent.some((m) => m.text.includes('answering')));
+
+    const lost = request(x.c, 'nobody', { to: 'nobody' });
+    await wait(() => receipt(x.c, lost)?.reason === 'unknown_recipient', 'refused once');
+  } finally { assert.equal(await x.end(), 0); }
+});
+
+test('an account that fails does not stop the other, and one added while running starts', async () => {
+  const x = await build({});
+  try {
+    await x.on('whatsapp');
+    assert.equal(x.state().accounts.length, 1);
+    x.tg.token = 'other';
+    saveAccount(x.c.contacts, 'telegram', { type: 'telegram', owner_id: TG_OWNER });
+    await wait(() => x.account('telegram')?.connection.reason === 'token_refused', 'refused');
+    await x.sent(request(x.c, 'still here'));
+    const file = readJson(x.c.contacts);
+    delete file.accounts;
+    writeJson(x.c.contacts, file);
+    await wait(() => !x.account('telegram'), 'removed');
+    assert.equal(x.account('whatsapp').connection.status, 'connected');
+  } finally { await x.end(); }
+});
+
+test('contacts.json: accounts, names and old files', () => {
+  const dir = newDir();
+  const c = paths(dir);
+  try {
+    writeContacts(c);
+    assert.deepEqual(readAccounts(c.contacts).accounts, [{ alias: 'whatsapp', network: 'whatsapp', primary: true }]);
+    const input = JSON.stringify({ send_from: '+5511944444444' });
+    assert.equal(stepNumbers({ dir, account: 'work', input: JSON.stringify({ send_from: '+5511922222222' }), say() {} }) === 0
+      || stepNumbers({ dir, account: 'work', input, confirm: true, say() {} }) === 0, true);
+    const work = readList(c.contacts, 'work');
+    assert.equal(work.reason, undefined);
+    assert.deepEqual(work.account.names, ['work']);
+    assert.equal(work.contacts.notifyTo, OWNER);
+    assert.equal(readList(c.contacts).contacts.sendFrom, ACCOUNT);
+    assert.throws(() => accountPaths(c, '../x'));
+    assert.equal(fs.existsSync(path.join(dir, 'accounts')), false);
+  } finally { deleteDir(dir); }
+});

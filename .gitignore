@@ -18,6 +18,13 @@ seen.json
 counter.json
 groups.json
 group-created.json
+members-added.json
+admin-made.json
+quotes.json
+link.json
+linked.json
+bot.json
+accounts/
 voice.env
 voice.env.*
 !voice.env.example
