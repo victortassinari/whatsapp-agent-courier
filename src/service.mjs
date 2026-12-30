@@ -377,6 +377,7 @@ export class Service {
         else if (!number) members.push({ alias: p.alias, result: number === null ? 'not_on_whatsapp' : 'not_checked' });
         else {
           const [status] = await this.engine.addToGroup(group.id, [addressOf(number)]);
+          this.log('member_added', { status });
           members.push({ alias: p.alias, result: { 200: 'added', 409: 'already', 403: 'invite' }[status] ?? 'refused' });
         }
       }
