@@ -68,7 +68,8 @@ Open a new agent session and ask: "notify me on WhatsApp when you finish", or "o
 
 - **One open question:** just answer. **More than one:** start with the tag (`#k7mn yes`) or reply by quoting the message.
 - **Talking to an agent that asked nothing:** start with the project or agent name: `my-shop: go ahead and publish`.
-- The 👍 means "it arrived complete", not "the agent already read it".
+- 👍 means "it arrived complete". With [Agent Tray](https://github.com/victortassinari/agent-tray), it becomes 👀 when the agent has really read it, and ✅ when it
+  finished or answered (👌 on Telegram, where bots cannot use ✅).
 
 From the terminal it is the same:
 

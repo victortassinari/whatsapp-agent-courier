@@ -186,7 +186,8 @@ Create `config.json` in the data folder with only what you want to change. It ta
 - `replyWithVoice`: aliases of the conversations that agents answer with a voice message. It needs a key: see [voice replies](voice.md).
 - `dailyLimit`: `null` is no limit, the default. With a number, the courier stops when it gets there and goes on the next day.
 - Urgent passes the quiet hours and has a reserve beyond the cap, if there is one, but it respects the interval. `"quietHours": null` turns quiet hours off.
-- `react`: the 👍 after delivering the message. If a file was missing, it does not react.
+- `react`: the 👍 after delivering the message. If a file was missing, it does not react. It also turns 👀 and ✅ on and off: `courier.py mark read <id>` and
+  `courier.py mark done <id>` put them on a received message, in place of the 👍. They wait on disk for up to a day while there is no connection.
 - `filterOwnerSecrets: false` turns the secret filter off **only in the owner's conversation**, and never for `speak`. What passes stays in the WhatsApp history of the two
   numbers. In the other conversations the filter never turns off, and credential files are always refused.
 - `allowLinks: true` lets web links through **in every conversation**, even with a long code or token inside (a sign-in link, for example). Everyone in the

@@ -71,6 +71,7 @@ export class Service {
     this.unsorted = []; // arrived and not yet known which conversation: memory only, because they may belong to none allowed
     this.deliveryFailures = new Map(); // how many times each arrived message could not be delivered
     this.sendFailures = new Map(); // per request: { times, until }
+    this.markFailures = new Map(); // per message: { times, until }
     this.toReact = []; // delivered messages that have not received 👍 yet; memory only, one attempt each
     this.delivering = null; // the delivery in progress, one at a time
     this.transcribing = null; // the transcription in progress, one at a time
@@ -1100,7 +1101,7 @@ export class Service {
 
   #keepQuote(next, x, m) {
     const kept = Object.entries(readJson(this.c.quotes, {}) ?? {}).slice(-299);
-    writeJson(this.c.quotes, { ...Object.fromEntries(kept), [next]: { conversation: x.conversation, id: m.target ?? x.key.id, ...(x.key.participant ? { participant: x.key.participant } : {}) } });
+    writeJson(this.c.quotes, { ...Object.fromEntries(kept), [next]: { conversation: x.conversation, id: m.target ?? x.key.id, ...(isGuest(x.conversation) ? {} : { jid: x.key.remoteJid }), ...(x.key.participant ? { participant: x.key.participant } : {}) } });
   }
 
   /** What a request answers, for the engine to quote, or null: too old, or from another conversation. The text goes out anyway. */
@@ -1136,14 +1137,60 @@ export class Service {
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 
-  /** 👍 on an already delivered message, one at a time, after sending and without the cycle waiting for it. Failure only goes to the log. */
+  /** One reaction at a time, after sending and without the cycle waiting for it. */
   #reactNext() {
-    if (this.reacting || !this.toReact.length) return;
+    if (this.reacting) return;
+    const mark = this.#attempt('marks', () => this.#nextMark());
+    if (mark) { this.reacting = this.#mark(mark).finally(() => { this.reacting = null; }); return; }
+    if (!this.toReact.length) return;
     const key = this.toReact.shift();
     if (!this.config.react) return;
     this.reacting = this.engine.react(key)
       .then(() => this.log('reacted'), (e) => this.log('reaction_failed', { code: errorCode(e) }))
       .finally(() => { this.reacting = null; });
+  }
+
+  /** The oldest message of this account that an agent read or finished, and whose reaction did not go out yet. What cannot go out anymore leaves the disk. */
+  #nextMark() {
+    const names = listJson(this.c.reactions);
+    if (!names.length) return null;
+    const quotes = readJson(this.c.quotes, {}) ?? {};
+    for (const name of names) {
+      const file = path.join(this.c.reactions, name);
+      const id = name.slice(0, -5);
+      const { state, created = 0 } = readJson(file) ?? {};
+      const drop = (reason) => { this.log('mark_dropped', { reason }); fs.rmSync(file, { force: true }); this.markFailures.delete(id); };
+      if (this.now() - created > 86_400_000) { drop('too_old'); continue; }
+      const q = Object.hasOwn(quotes, id) ? quotes[id] : null;
+      if (!q) continue; // of another account
+      const conv = this.#conv(q.conversation);
+      const remoteJid = conv || q.conversation === this.owner ? q.jid ?? this.#addressFor(conv) : null;
+      if (!this.config.react || !Object.hasOwn(this.engine.marks, state) || !remoteJid) { drop(this.config.react ? 'no_target' : 'off'); continue; }
+      if (state === 'read' && q.marked === 'done') { fs.rmSync(file, { force: true }); continue; } // it does not go back
+      if (this.now() < (this.markFailures.get(id)?.until ?? 0)) continue;
+      return { id, file, state, key: { remoteJid, id: q.id, participant: q.participant }, drop };
+    }
+    return null;
+  }
+
+  async #mark({ id, file, state, key, drop }) {
+    // The 👍 that did not go out yet would come later and cover this one.
+    this.toReact = this.toReact.filter((k) => k.id !== key.id || k.remoteJid !== key.remoteJid);
+    try {
+      await this.engine.react(key, this.engine.marks[state]);
+      this.log('marked', { state });
+      this.markFailures.delete(id);
+      const quotes = readJson(this.c.quotes, {}) ?? {};
+      if (quotes[id]) writeJson(this.c.quotes, { ...quotes, [id]: { ...quotes[id], marked: state } });
+      // It may have been finished while this one went out.
+      if (readJson(file)?.state === state) fs.rmSync(file, { force: true });
+    } catch (e) {
+      const code = errorCode(e);
+      this.log('mark_failed', { state, code });
+      if (code === 'disconnected') return;
+      const times = (this.markFailures.get(id)?.times ?? 0) + 1;
+      if (times >= 5) drop('failed'); else this.markFailures.set(id, { times, until: this.now() + times * 30_000 });
+    }
   }
 
   /**

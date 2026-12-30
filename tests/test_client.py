@@ -751,6 +751,37 @@ class Accounts(Base):
         with self.assertRaisesRegex(core.CourierError, "REFUSED"):
             c.notify(f"key {secret}", reply_to=id_)
 
+    def test_marks_wait_on_disk_and_done_is_not_undone(self) -> None:
+        c, id_ = self.client(), "1781103691000-0123456789abcdef"
+        with self.assertRaisesRegex(core.CourierError, "restart it"):
+            c.mark("read", [id_])
+        folder = self.folder / "reactions"
+        folder.mkdir()
+        c.mark("read", [id_])
+        self.assertEqual(core.read_json(folder / f"{id_}.json")["state"], "read")
+        c.mark("done", [id_])
+        c.mark("read", [id_])
+        self.assertEqual(core.read_json(folder / f"{id_}.json")["state"], "done")
+        for state, one in (("seen", id_), ("read", "../../x")):
+            with self.assertRaisesRegex(core.CourierError, "Nothing was marked"):
+                c.mark(state, [one])
+
+    def test_a_message_that_was_not_kept_comes_back_and_who_took_it_is_known(self) -> None:
+        self.courier()
+        time.sleep(0.4)
+        c = self.client("Agent Tray", "routes")
+        id_ = f"{int(c.now() * 1000)}-0123456789abcdef"
+        core.write_json(self.folder / "replies" / f"{id_}.json", {"id": id_, "received": int(c.now() * 1000), "text": "hi", "to": "inbox", "conversation": "owner", "account": "telegram", "attachments": [], "courierNote": True})
+        seen: list[dict] = []
+        show = lambda line: seen.append(json.loads(line))  # noqa: E731
+        self.assertEqual(c.listen(show, account="telegram", timeout=5, taken=lambda: False), 0)
+        self.assertEqual(c.listen(show, account="telegram", timeout=5, once=True), 1)
+        self.assertEqual(c.listen(show, account="telegram", timeout=0.5), 0)
+        self.assertEqual([(x["id"], x["courier_note"]) for x in seen], [(id_, True)] * 2)
+        self.assertEqual(c.readers(id_), 0)  # it only hands messages over
+        self.assertEqual(len(self.client().read_replies()), 1)
+        self.assertEqual(c.readers(id_), 1)
+
     def test_states_without_pairing_and_stopped(self) -> None:
         k, c = self.courier(), self.client()
         k.accounts[1].update(paired=False, connection={"status": "disconnected", "reason": "no_login"})

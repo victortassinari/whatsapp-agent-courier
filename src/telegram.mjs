@@ -359,7 +359,10 @@ export class Telegram {
     }
   }
 
-  /** 👍 on a received message. */
+  /** Telegram has a closed list of reactions for bots, and ✅ is not in it. */
+  marks = { read: '👀', done: '👌' };
+
+  /** Reacts to a received message. Another reaction of ours takes the place of the one before. */
   async react({ remoteJid, id }, symbol = '👍') {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');
     await this.api.call('setMessageReaction', { chat_id: Number(remoteJid), message_id: Number(id.split(':')[1]), reaction: [{ type: 'emoji', emoji: symbol }] }, { timeout: 30_000 });

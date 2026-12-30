@@ -428,7 +428,10 @@ export class Engine {
     }
   }
 
-  /** 👍 on a received message. */
+  /** What is shown on a message that an agent read, and on one it finished. */
+  marks = { read: '👀', done: '✅' };
+
+  /** Reacts to a received message. Another reaction of ours takes the place of the one before. */
   async react({ remoteJid, id, participant }, symbol = '👍') {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');
     const key = { remoteJid, id, fromMe: false, ...(participant ? { participant } : {}) };

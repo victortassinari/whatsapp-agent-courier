@@ -68,7 +68,8 @@ Abra uma sessão nova do agente e peça: "me avise no WhatsApp quando terminar",
 
 - **Uma pergunta aberta:** basta responder. **Mais de uma:** comece com a marca (`#k7mn sim`) ou responda citando a mensagem.
 - **Falar com um agente que não perguntou nada:** comece com o nome do projeto ou do agente: `my-shop: pode publicar`.
-- O 👍 quer dizer "chegou inteira", não "o agente já leu".
+- 👍 quer dizer "chegou inteira". Com o [Agent Tray](https://github.com/victortassinari/agent-tray), vira 👀 quando o agente leu de verdade e ✅ quando terminou
+  ou respondeu (👌 no Telegram, onde bots não podem usar ✅).
 
 Pelo terminal é igual:
 

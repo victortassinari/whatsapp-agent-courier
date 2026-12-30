@@ -63,6 +63,12 @@ def main() -> int:
     which = o.add_mutually_exclusive_group()
     which.add_argument("--account", help="every message of this account, whoever it is for; each line says `conversation` and `for`")
     which.add_argument("--inbox", action="store_true", help="besides this agent and project, the ones that do not say who they are for")
+    o.add_argument("--ack", action="store_true", help="waits for a line on standard input after each message: only then does it count as delivered")
+    k = sub.add_parser("mark", help="shows on received messages, with a reaction, that you read them (read) or finished what they asked (done)")
+    k.add_argument("state", choices=("read", "done"))
+    k.add_argument("ids", nargs="+", metavar="ID", help="`id` of the received message")
+    w = sub.add_parser("readers", help="how many agents already took a message")
+    w.add_argument("id", metavar="ID")
     for x in (a, p, e, s):
         x.add_argument("--to", help="alias of another conversation in contacts.json (default: the owner)")
         x.add_argument("--reply-to", metavar="ID", help="`id` of the received message this answers: quotes it, in the conversation it came from")
@@ -95,7 +101,8 @@ def main() -> int:
             return outcome(r)
         if args.command == "listen":
             # flush: the line has to reach the monitor before the message is marked as delivered.
-            n = client.listen(lambda line: print(line, flush=True), args.once, args.timeout, args.inbox, should_stop=parent_watch(), account=args.account)
+            n = client.listen(lambda line: print(line, flush=True), args.once, args.timeout, args.inbox, should_stop=parent_watch(), account=args.account,
+                              taken=(lambda: sys.stdin.readline() != "") if args.ack else lambda: True)
             return 0 if n else 1
         if args.command in ("accounts", "conversations"):
             found = client.accounts() if args.command == "accounts" else client.conversations(args.account)
@@ -106,6 +113,13 @@ def main() -> int:
             else:
                 print("\n".join(f"{x['alias']}: {x['kind']}, account {x['account']}, project {', '.join(x['projects'])}: "
                                 + ", ".join(f"{p['alias']} ({'owner' if p['role'] == 'owner' else p['permission']})" for p in x["people"]) for x in found) or "No conversations yet.")
+            return 0
+        if args.command == "mark":
+            client.mark(args.state, args.ids)
+            print("Marked.")
+            return 0
+        if args.command == "readers":
+            print(client.readers(args.id))
             return 0
         if args.command == "clean-received":
             print(f"{client.clean_received(max(0, args.days))} file(s) deleted.")

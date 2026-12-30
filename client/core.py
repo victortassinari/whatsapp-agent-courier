@@ -841,6 +841,28 @@ class Client:
         # One file per message: the listener and a question can mark at the same time without one erasing the other's mark.
         write_json(self.folder / "read" / f"{reader}.{id_}.json", 1)
 
+    def mark(self, state: str, ids: list[str]) -> None:
+        """Shows on received messages, with a reaction, that an agent read them or finished what they asked. The courier takes it from the disk."""
+        folder = self.folder / "reactions"
+        if state not in ("read", "done") or not all(re.fullmatch(r"\d{13}-[0-9a-f]{16}", i) for i in ids):
+            raise CourierError("Use `read` or `done`, and the `id` of received messages. Nothing was marked.")
+        if not folder.is_dir():
+            raise CourierError("The courier that is running does not know this yet: restart it. Nothing was marked.")
+        for i in ids:
+            before = read_json(folder / f"{i}.json", {})
+            if state == "done" or not (isinstance(before, dict) and before.get("state") == "done"):
+                write_json(folder / f"{i}.json", {"state": state, "created": int(self.now() * 1000)})
+
+    def readers(self, id_: str) -> int:
+        """How many agents already took a message, without counting whoever listens to a whole account and only hands messages over."""
+        accounts = {self._account_reader(x["alias"]) for x in self._state_accounts()} | {self._account_reader(MAIN_ACCOUNT)}
+        found = set()
+        for p in (self.folder / "read").glob("*.json"):
+            reader, _, one = p.stem.partition(".")
+            if reader not in accounts and (one == id_ or not one and id_ in (read_json(p, []) or [])):
+                found.add(reader)
+        return len(found)
+
     def _reply_with(self, conversation: str) -> dict[str, str]:
         """Voice or text, from `replyWithVoice` in config.json. It goes in every message: that way the agent does not depend on remembering."""
         config = read_json(self.folder / "config.json", {})
@@ -877,7 +899,7 @@ class Client:
             # The time when the person wrote it, when the message waited (computer off, outage): an old request may no longer be valid.
             **({"written": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x["written"] / 1000))}
                if isinstance(x.get("written"), int) and x.get("received", 0) - x["written"] > 120_000 else {}),
-            **{k: True for k in ("mentioned", "edited", "forwarded") if x.get(k) is True},
+            **{k: True for k in ("mentioned", "edited", "forwarded") if x.get(k) is True}, **({"courier_note": True} if x.get("courierNote") is True else {}),
             "question": {"id": x["inReplyTo"], "tag": x.get("tag") or self._receipt(x["inReplyTo"]).get("tag")} if x.get("inReplyTo") else None,
             "attachments": files, **self._reply_with(x.get("conversation") or DEFAULT_OWNER),
             "account": x.get("account") or MAIN_ACCOUNT, "channel": x.get("network") or MAIN_ACCOUNT, **self._addressed(x, routed),
@@ -892,12 +914,13 @@ class Client:
         return {"for": None if isinstance(who, str) else {"agent": who[0], "project": who[1]}}
 
     def listen(self, show: Callable[[str], None], once: bool = False, timeout: float | None = None, inbox: bool = False,
-                should_stop: Callable[[], bool] = lambda: False, step: float = 2.0, account: str | None = None) -> int:
+                should_stop: Callable[[], bool] = lambda: False, step: float = 2.0, account: str | None = None, taken: Callable[[], bool] = lambda: True) -> int:
         """Waits for messages for this agent in this project and calls `show` with each one, in JSON. Returns how many.
 
         With `inbox`, it also includes those that do not say who they are for. They are two boxes, each with a single listener and its own list of what
         was already delivered, so nothing comes twice. If another session already listens under this name in the project, it keeps only the inbox, and takes over both
         when that session stops. With `account`, it receives every message of that account, whoever it is for, without taking any from the other listeners. The message is only marked as delivered after being shown: if the process crashes midway it comes back, never lost.
+        `taken` waits for whoever reads the lines to say that it kept the message; False ends the listening, and that message comes back.
         """
         self.ensure_courier()
         if account is not None and account not in [x["alias"] for x in self._state_accounts()]:
@@ -969,6 +992,8 @@ class Client:
                     if not whole and x.get("inReplyTo") and age < 3:
                         break  # an `ask` may be waiting for this one; after it, in order
                     show(self.to_json(x, routed=bool(whole)))
+                    if not taken():
+                        return delivered
                     self._mark_delivered(reader, x["id"])
                     known.add(name)
                     delivered += 1

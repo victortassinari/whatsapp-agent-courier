@@ -40,6 +40,8 @@ export function paths(dir = defaultDir()) {
     attachments: path.join(dir, 'attachments'),
     received: path.join(dir, 'received'),
     commands: path.join(dir, 'commands'),
+    // One file per message that an agent read or finished, until its reaction goes out. The client writes it.
+    reactions: path.join(dir, 'reactions'),
     state: path.join(dir, 'state.json'),
     config: path.join(dir, 'config.json'),
     counter: path.join(dir, 'counter.json'),
@@ -73,7 +75,7 @@ export function paths(dir = defaultDir()) {
   fs.mkdirSync(dir, { recursive: true });
   // Only the user can read it: the login and the numbers live there. On Windows, the user's home is already like that.
   if (process.platform !== 'win32') try { fs.chmodSync(dir, 0o700); } catch { /* a disk without permissions, like the Windows one seen from WSL */ }
-  for (const d of [c.outbox, c.receipts, c.replies, c.transcribe, c.read, c.listeners, c.commands, c.attachments, c.received, c.incoming]) fs.mkdirSync(d, { recursive: true });
+  for (const d of [c.outbox, c.receipts, c.replies, c.transcribe, c.read, c.listeners, c.commands, c.reactions, c.attachments, c.received, c.incoming]) fs.mkdirSync(d, { recursive: true });
   return c;
 }
 

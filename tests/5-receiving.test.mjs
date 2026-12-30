@@ -240,6 +240,31 @@ test('👍: turned off in the configuration does not react; failure only goes to
   assert.equal(x.zap.reactions.length, 1);
 });
 
+test('👀 when an agent read it and ✅ when it finished: in place of the 👍, after a drop, and it never goes back', async () => {
+  const mark = (id, state, created = x.clock) => writeJson(path.join(x.c.reactions, `${id}.json`), { state, created });
+  const shown = () => x.zap.reactions.map((r) => `${r.id === a ? 'a' : 'b'}${r.text}`);
+  const a = x.zap.receive(OWNER, 'first');
+  const b = x.zap.receive(OWNER, 'second');
+  await x.run();
+  const [one, two] = x.replies().map((r) => r.id);
+  mark(two, 'read');
+  await x.run(4);
+  assert.deepEqual(shown().sort(), ['a👍', 'b👀'], 'the 👍 that did not go out yet does not cover the 👀');
+  mark(one, 'done');
+  x.zap.beforeReact = () => { throw new Error('did not work'); };
+  await x.run(1);
+  assert.equal(listJson(x.c.reactions).length, 1, 'it is tried again');
+  x.zap.beforeReact = null;
+  await x.run(3);
+  assert.equal(shown().at(-1), 'a✅');
+  mark(one, 'read');
+  mark(`${x.clock}-0123456789abcdef`, 'read');
+  await x.run(2);
+  assert.deepEqual([x.zap.reactions.length, listJson(x.c.reactions).length], [3, 1]);
+  await x.run(1, 86_400_000);
+  assert.equal(listJson(x.c.reactions).length, 0, 'one that belongs to no account leaves after a day');
+});
+
 test('a message that always fails to be delivered does not silence the conversation: it becomes a notice after five times', async () => {
   x.zap.receive(OWNER, 'strange');
   x.zap.receive(OWNER, 'normal');
