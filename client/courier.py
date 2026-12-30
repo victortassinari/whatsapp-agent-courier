@@ -26,6 +26,11 @@ import sys
 from core import LABEL, NOT_SURE, Client, CourierError, agent_name, project_name, parent_watch
 
 
+def outcome(r: dict) -> int:
+    """0: sent. 3: accepted, and still in the queue or not confirmed, so do not repeat it. 1: refused."""
+    return 0 if r["sent"] else 3 if r["accepted"] else 1
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -75,7 +80,7 @@ def main() -> int:
         if args.command == "notify":
             r = client.notify(args.text, args.urgent, to=args.to, plain=args.plain, reply_to=args.reply_to)
             print(r["message"])
-            return 0 if r["sent"] else 1
+            return outcome(r)
         if args.command == "ask":
             r = client.ask(args.text, args.timeout, args.urgent, to=args.to, reply_to=args.reply_to)
             print(r["message"])
@@ -83,11 +88,11 @@ def main() -> int:
         if args.command == "speak":
             r = client.speak(args.text, args.urgent, to=args.to, mention=args.mention, reply_to=args.reply_to)
             print(r["message"])
-            return 0 if r["sent"] else 1
+            return outcome(r)
         if args.command == "send":
             r = client.send_files(args.paths, args.caption, args.as_document, args.urgent, wait=300, to=args.to, reply_to=args.reply_to)
             print(r["message"])
-            return 0 if r["sent"] else 1
+            return outcome(r)
         if args.command == "listen":
             # flush: the line has to reach the monitor before the message is marked as delivered.
             n = client.listen(lambda line: print(line, flush=True), args.once, args.timeout, args.inbox, should_stop=parent_watch(), account=args.account)

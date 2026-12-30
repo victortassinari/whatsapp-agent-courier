@@ -18,7 +18,8 @@ export class Hub {
   constructor({ c, log, notify, say = console.log, package: pkg, telegram = {}, step = 1500, account = MAIN_ACCOUNT, onCode = null, ...asked }) {
     Object.assign(this, { c, log, notify, say, package: pkg, telegram, step, account, onCode, asked });
     this.running = new Map(); // alias -> { service, done, network }
-    this.shared = { receipts: readReceipts(c), live: () => [...this.running.keys()] };
+    this.listed = []; // aliases of the file: one that is still starting, or down for a moment, keeps what is in the queue for it
+    this.shared = { receipts: readReceipts(c), live: () => [...new Set([...this.listed, ...this.running.keys()])] };
     this.states = new Map();
     this.before = readJson(c.state, {});
     this.exitCode = 0;
@@ -33,6 +34,7 @@ export class Hub {
     if (!list) return;
     if (reason !== this.reason) { this.reason = reason; this.log('accounts', { count: list.length, ...(reason ? { reason } : {}) }); }
     this.primary = list.find((a) => a.primary)?.alias;
+    this.listed = list.map((a) => a.alias);
     for (const [alias, x] of this.running) {
       const now = list.find((a) => a.alias === alias);
       if (now?.network === x.network) continue;

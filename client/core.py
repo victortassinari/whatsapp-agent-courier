@@ -562,12 +562,13 @@ class Client:
             raise
         for p in requests:
             write_json(self.folder / "outbox" / f"{p['id']}.json", p)
-        deadline, lines, sent_count = time.monotonic() + wait, [], 0
+        deadline, lines, sent_count, states = time.monotonic() + wait, [], 0, []
         for p in requests:
             _, r, merged = self._wait_receipt(p["id"], max(0.0, deadline - time.monotonic()), should_stop)
             sent_count += r.get("state") == "sent"
+            states.append(r)
             lines.append(f"{p['file']['name']}: {self._phrase(r, merged)}")
-        return {"sent": sent_count == len(requests), "message": "\n".join(lines)}
+        return {"sent": sent_count == len(requests), "accepted": all(map(self._accepted, states)), "message": "\n".join(lines)}
 
     def _who_to_mention(self, text: str, mention: list[str], recipient: dict[str, str]) -> list[str]:
         """Aliases to mention after the audio: the ones asked for and each `@alias` written in the text. Only known people of that group."""
@@ -641,7 +642,7 @@ class Client:
             same = self._already_spoken(spoken, recipient, config, people, reply_to)
             if same:
                 id_, r, _ = self._wait_receipt(same, max(5.0, deadline - time.monotonic()), should_stop)
-                return {"id": id_, "sent": r.get("state") == "sent", "message": self._phrase(r, True)}
+                return {"id": id_, "sent": r.get("state") == "sent", "accepted": self._accepted(r), "message": self._phrase(r, True)}
             audio, credits = voice.request(spoken, settings)
             try:
                 voice.record_usage(self.folder, write_json, time.strftime("%Y-%m-%d", time.localtime(self.now())), len(spoken),
@@ -667,7 +668,7 @@ class Client:
             shutil.rmtree(copy.parent, ignore_errors=True)
             raise
         id_, r, merged = self._wait_receipt(id_, max(5.0, deadline - time.monotonic()), should_stop)
-        return {"id": id_, "sent": r.get("state") == "sent", "message": self._phrase(r, merged) + remark}
+        return {"id": id_, "sent": r.get("state") == "sent", "accepted": self._accepted(r), "message": self._phrase(r, merged) + remark}
 
     def _receipt(self, id_: str) -> dict[str, Any]:
         r = read_json(self.folder / "receipts" / f"{id_}.json", {})
@@ -697,6 +698,11 @@ class Client:
                 return id_, r, merged
             time.sleep(0.3)
 
+    @staticmethod
+    def _accepted(r: dict[str, Any]) -> bool:
+        """Sent, still in the queue, or nobody knows: in none of them should it be asked for again."""
+        return r.get("state") not in ("refused", "failed", "expired") or (r.get("state") == "failed" and (r.get("reason") or "") in UNSURE)
+
     def _phrase(self, r: dict[str, Any], merged: bool) -> str:
         status, reason = r.get("state"), r.get("reason") or ""
         telegram = r.get("network") == "telegram"
@@ -725,7 +731,7 @@ class Client:
         """Sends a notice and tells the truth about the send. `plain`: text only, without agent, project or tag, for the owner to copy."""
         request = self._enqueue("notice", text, urgent, to, plain, reply_to)
         id_, r, merged = self._wait_receipt(request["id"], wait, should_stop)
-        return {"id": id_, "sent": r.get("state") == "sent", "message": self._phrase(r, merged)}
+        return {"id": id_, "sent": r.get("state") == "sent", "accepted": self._accepted(r), "message": self._phrase(r, merged)}
 
     def ask(self, text: str, timeout: float = 50, urgent: bool = False,
                   should_stop: Callable[[], bool] = lambda: False, to: str | None = None, reply_to: str | None = None) -> dict[str, Any]:

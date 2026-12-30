@@ -24,6 +24,9 @@ What does not say who it is for, or fits more than one, lands in the **inbox**: 
 
 When sending started and could not be confirmed, the agent says that **nobody knows if it went out**: look at the phone before asking for a repeat.
 
+`notify`, `send` and `speak` exit with 0 when it was sent, 3 when it was accepted but is still in the queue or not confirmed (do not repeat it), 1 when it
+was refused and 2 when the courier is not available.
+
 Each received message is one JSON line:
 
 | Field | What it is |

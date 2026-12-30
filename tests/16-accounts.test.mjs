@@ -20,7 +20,7 @@ import { ACCOUNT, OWNER, deleteDir, newDir, receipt, replies, request, writeCont
 const TG_OWNER = 1000000002;
 const wait = async (see, what) => { for (let i = 0; i < 400; i++) { const r = see(); if (r) return r; await new Promise((n) => { setTimeout(n, 25); }); } throw new Error(`it did not happen: ${what}`); };
 
-async function build(contacts) {
+async function build(contacts, before = () => {}) {
   const dir = newDir();
   const c = paths(dir);
   const x = { dir, c, zap: new FakeWhatsapp(), tg: await new FakeTelegram().listen(), said: [] };
@@ -30,6 +30,7 @@ async function build(contacts) {
   const t = accountPaths(c, 'telegram');
   writeJson(t.bot, { token: TOKEN, username: BOT.username });
   writeJson(t.pairing, { salt: 's', target: numberDigest('s', String(TG_OWNER)), created: 1 });
+  before(x);
   x.hub = new Hub({ c, log() {}, notify: async () => true, say: (s) => x.said.push(s), package: x.zap.package, telegram: { base: x.tg.base, pollSeconds: 2, retry: 20 }, step: 50, pair: true, onCode: () => setTimeout(() => x.zap.pair(), 20) });
   x.done = x.hub.run();
   x.state = () => readJson(c.state, {});
@@ -78,6 +79,15 @@ test('one of each: every message leaves by its own account', async () => {
     const lost = request(x.c, 'nobody', { to: 'nobody' });
     await wait(() => receipt(x.c, lost)?.reason === 'unknown_recipient', 'refused once');
   } finally { assert.equal(await x.end(), 0); }
+});
+
+test('what waited in the queue while the courier was off leaves by its account, and the first one to start does not refuse it', async () => {
+  let waiting;
+  const x = await build(BOTH, (y) => { waiting = request(y.c, 'answer from before', { account: 'telegram' }); });
+  try {
+    assert.equal((await x.sent(waiting)).account, 'telegram');
+    assert.equal(x.zap.sent.filter((m) => m.text.includes('answer from before')).length, 0);
+  } finally { await x.end(); }
 });
 
 test('an account that fails does not stop the other, and one added while running starts', async () => {

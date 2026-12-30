@@ -1222,6 +1222,12 @@ class CommandLine(Base):
         return subprocess.run([sys.executable, str(ROOT / "client" / "courier.py"), *args], capture_output=True,
                               encoding="utf-8", env=env, stdin=subprocess.DEVNULL, timeout=90)
 
+    def test_exit_code_tells_queued_from_refused(self) -> None:
+        import courier
+        for receipt, code in (({"state": "sent"}, 0), ({"state": "queued", "reason": "quiet_hours"}, 3), ({}, 3), ({"state": "refused", "reason": "x"}, 1), ({"state": "expired"}, 1),
+                              ({"state": "failed", "reason": next(iter(core.UNSURE))}, 3), ({"state": "failed", "reason": "x"}, 1)):
+            self.assertEqual(courier.outcome({"sent": receipt.get("state") == "sent", "accepted": core.Client._accepted(receipt)}), code, receipt)
+
     def test_same_commands(self) -> None:
         self.assertEqual(self.run_cli("notify", "hi").returncode, 2)
         c = self.courier()

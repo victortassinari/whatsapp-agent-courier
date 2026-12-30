@@ -1075,8 +1075,9 @@ export class Service {
       id: next, received: this.now(), inReplyTo, tag: this.receipts.find((r) => r.id === inReplyTo)?.tag ?? null, to,
       text: notice ?? (m.text || (attachments.length ? '' : TEXTS.noText)),
       attachments,
-      // The owner's conversation outside the primary account goes by that account's alias, so an answer finds its way back.
-      conversation: conv ? x.conversation : this.primary ? this.owner : this.names[0] ?? this.account,
+      // The owner's conversation outside the primary account goes by that account's alias, so an answer finds its way back. When a conversation
+      // already has that name, `owner@account` is nobody's target: the answer goes with `--reply-to`.
+      conversation: conv ? x.conversation : this.primary ? this.owner : this.names[0] ?? `owner@${this.account}`,
       ...(this.account === MAIN_ACCOUNT ? {} : { account: this.account, network: this.engine.network }),
       ...(conv ? { project: conv.project, conversationType: conv.type } : {}),
       from: who?.alias ?? 'unknown', role: who?.role ?? null, permission: who?.permission ?? null, authority,
