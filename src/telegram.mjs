@@ -1,0 +1,391 @@
+/**
+ * Everything that talks to Telegram, through the official Bot API, with the same functions as `engine.mjs`. The rest of the courier (queue,
+ * limits, quiet hours, authority, transcription) does not know which of the two it is using.
+ *
+ * It asks for new messages by long polling: no address of this computer is exposed, and no webhook is set. The bot token is part of every
+ * address of the API: no error, log line or state leaves here with an address or with a phrase from the server, only with a code.
+ */
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { EngineError, imageSize } from './engine.mjs';
+import { readJson } from './files.mjs';
+import { MENTION } from './rules.mjs';
+
+const API = 'https://api.telegram.org';
+const MB = 1024 * 1024;
+/** Limits of the Bot API. */
+export const TELEGRAM_LIMITS = { upload: 50 * MB, photo: 10 * MB, photoSides: 10_000, download: 20 * MB, caption: 1024 };
+/** How long each question for new messages stays open. */
+const POLL_SECONDS = 50;
+/** Failures before the request left: nothing was sent, for sure. */
+const NOT_CONNECTED = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT'];
+
+export const isToken = (t) => typeof t === 'string' && /^\d{6,12}:[A-Za-z0-9_-]{30,50}$/.test(t);
+
+/** The server's refusal as one of our codes. The phrase it sent stays here. */
+function codeOf(status, phrase, group) {
+  if (status === 401 || status === 404) return 'token_refused';
+  if (status === 409) return /webhook/i.test(phrase) ? 'webhook_set' : 'bot_in_use';
+  if (status === 429) return 'rate_limited';
+  if (/blocked by the user|user is deactivated/i.test(phrase)) return 'bot_blocked';
+  if (/kicked|not a member|not enough rights|have no rights|CHAT_WRITE_FORBIDDEN/i.test(phrase)) return 'group_no_access';
+  if (/chat not found|initiate conversation|PEER_ID_INVALID/i.test(phrase)) return group ? 'group_no_access' : 'bot_not_started';
+  if (status === 403) return group ? 'group_no_access' : 'bot_blocked';
+  if (/file is too big/i.test(phrase)) return 'too_large';
+  return `send_${status}`;
+}
+
+/** The API itself: one function per call, and errors that never carry the address. */
+export class BotApi {
+  #token;
+
+  constructor(token, base = API) { this.#token = token; this.base = base; }
+
+  /** `file`: `{ field, path, name, mime }`, to upload. Throws EngineError, with `retryAfter` (seconds) and `movedTo` when the server says so. */
+  async call(method, params = {}, { file = null, timeout = 60_000, signal = null } = {}) {
+    let request = { headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) };
+    if (file) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(params)) if (v !== undefined) form.set(k, typeof v === 'string' ? v : JSON.stringify(v));
+      form.set(file.field, await fs.openAsBlob(file.path, { type: file.mime }), file.name);
+      request = { body: form };
+    }
+    const answer = await this.#fetch(`/bot${this.#token}/${method}`, { method: 'POST', ...request }, timeout, signal);
+    let data;
+    try { data = await answer.json(); } catch { throw new EngineError('no_answer', { left: true }); }
+    if (data?.ok === true) return data.result;
+    const status = data?.error_code ?? answer.status;
+    const code = codeOf(status, String(data?.description ?? ''), Number(params.chat_id) < 0);
+    const error = new EngineError(data?.parameters?.migrate_to_chat_id ? 'group_moved' : code, { left: status >= 500 });
+    if (status === 429) error.retryAfter = Math.max(1, Number(data.parameters?.retry_after) || 30);
+    if (data?.parameters?.migrate_to_chat_id) error.movedTo = String(data.parameters.migrate_to_chat_id);
+    throw error;
+  }
+
+  /** The content of a file, as a stream. */
+  async file(filePath, signal) {
+    const answer = await this.#fetch(`/file/bot${this.#token}/${filePath}`, {}, 30 * 60_000, signal);
+    if (!answer.ok) throw new EngineError(`file_${answer.status}`);
+    return answer.body;
+  }
+
+  async #fetch(address, options, timeout, signal) {
+    try {
+      // A redirect would take the token to another address.
+      return await fetch(this.base + address, { redirect: 'error', ...options, signal: AbortSignal.any([AbortSignal.timeout(Math.ceil(timeout)), ...(signal ? [signal] : [])]) });
+    } catch (e) {
+      // A new error on purpose: the original has the address inside.
+      const left = !NOT_CONNECTED.includes(e?.cause?.code);
+      throw new EngineError(left ? 'no_answer' : 'disconnected', { left });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- translation
+
+const MEDIA = {
+  animation: ['animation', 'mp4'], photo: ['photo', 'jpg'], video: ['video', 'mp4'], video_note: ['video', 'mp4'], voice: ['audio', 'ogg'], audio: ['audio', 'mp3'],
+  sticker: ['sticker', 'webp'], document: ['document', 'bin'],
+};
+/** What somebody sent and has no text the courier knows. Anything outside these lists is a service notice, which is nobody's words. */
+const NO_TEXT = ['location', 'venue', 'contact', 'poll', 'dice', 'story', 'paid_media', 'live_photo', 'checklist', 'rich_message', 'game', 'invoice'];
+
+const idOf = (msg) => `${msg.chat.id}:${msg.message_id}`;
+const numberOf = (jid) => (/^[1-9]\d*$/.test(jid ?? '') ? jid : null);
+
+/** Text with each mention as `@<user id>`: whoever delivers it swaps the id for the alias. `/ask@this_bot` counts as a mention of the bot. */
+function readText(msg, bot) {
+  const entities = msg.entities ?? msg.caption_entities ?? [];
+  let text = msg.text ?? msg.caption ?? '';
+  const mentions = [];
+  const mine = `@${bot?.username ?? ''}`.toLowerCase();
+  for (const e of [...entities].sort((a, b) => b.offset - a.offset)) {
+    const piece = text.slice(e.offset, e.offset + e.length);
+    let id = null;
+    if (e.type === 'text_mention' && e.user?.id) id = String(e.user.id);
+    else if (bot && mine.length > 1 && ((e.type === 'mention' && piece.toLowerCase() === mine) || (e.type === 'bot_command' && piece.toLowerCase().endsWith(mine)))) id = String(bot.id);
+    if (!id) continue;
+    mentions.unshift(id);
+    text = `${text.slice(0, e.offset)}@${id}${text.slice(e.offset + e.length)}`;
+  }
+  return { text: text.trim(), mentions: [...new Set(mentions)] };
+}
+
+/** The same shape as `translate`, in message.mjs, or null for what is nobody's words. `bot`: `{ id, username }`. */
+export function translate(msg, bot = null) {
+  const kind = Object.keys(MEDIA).find((k) => msg[k]);
+  if (msg.text === undefined && msg.caption === undefined && !kind && !NO_TEXT.some((k) => msg[k])) return null;
+  const { text, mentions } = readText(msg, bot);
+  const body = kind === 'photo' ? msg.photo.at(-1) : msg[kind];
+  const [name, extension] = MEDIA[kind] ?? [];
+  // In a group with topics, every message "answers" the one that opened the topic.
+  const quoted = msg.reply_to_message?.forum_topic_created ? null : msg.reply_to_message;
+  const edited = !!msg.edit_date && msg.edited === true;
+  return {
+    type: edited ? 'edit' : 'message', ...(edited ? { target: idOf(msg) } : {}),
+    writtenAt: (msg.edit_date ?? msg.date) * 1000 || null, tampered: false, replaced: edited,
+    text, mentions, mentionsMe: !!bot && mentions.includes(String(bot.id)),
+    quoted: quoted ? { id: idOf({ chat: msg.chat, ...quoted }), text: String(quoted.text ?? quoted.caption ?? '') } : null,
+    // Words that are not the sender's: forwarded, from a channel, or written by another bot in the sender's name.
+    forwarded: !!(msg.forward_origin || msg.is_automatic_forward || msg.via_bot),
+    // The file of an edited message was already delivered with the original.
+    media: kind && !edited ? { name: body.file_name || `${name}.${kind === 'sticker' && body.is_animated ? 'tgs' : kind === 'sticker' && body.is_video ? 'webm' : extension}`, size: body.file_size ?? null, content: { file_id: body.file_id } } : null,
+  };
+}
+
+// ---------------------------------------------------------------- the channel
+
+const pause = (ms, signal) => new Promise((r) => { const t = setTimeout(r, ms); signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+
+export class Telegram {
+  network = 'telegram';
+
+  label = 'Telegram';
+
+  limits = TELEGRAM_LIMITS;
+
+  /** @param {{ file: string, log: Function, base?: string, pollSeconds?: number, retry?: number }} o `file`: where the token is. The last three are for tests. */
+  constructor({ file, log, base = API, pollSeconds = POLL_SECONDS, retry = 2000 }) {
+    Object.assign(this, { file, log, base, pollSeconds, retry });
+    this.state = { status: 'disconnected', reason: 'opening' };
+    this.handlers = { receive() {}, confirm() {}, changed() {}, moved() {} };
+    this.bot = null;
+    this.offset = undefined;
+  }
+
+  listen(handlers) { Object.assign(this.handlers, handlers); }
+
+  // ---------------------------------------------------------------- what is particular to this network
+
+  /** On Telegram whoever says who somebody is is the server, by a number that never changes: there is nothing to look up. */
+  addressOf(number) { return number; }
+
+  isGroup(jid) { return String(jid).startsWith('-'); }
+
+  numberOf(jid) { return numberOf(jid); }
+
+  addresses() { return { canonical: (n) => n, matches: (seen, registered) => !!seen && seen === registered, refresh: async () => {} }; }
+
+  translate(msg) { return translate(msg, this.bot); }
+
+  pack(msg) { return JSON.stringify(msg); }
+
+  unpack(text) { return JSON.parse(text); }
+
+  /**
+   * Text without any markup, and the formatting apart: nothing somebody writes can break it. The signature goes in bold, and `@alias` of a group
+   * participant becomes a mention, which rings for them.
+   */
+  compose(text, participants, canonical, { plain = false } = {}) {
+    const mentions = [];
+    const header = plain ? null : /^\*(\[[^\]\n]*\])\*/.exec(text);
+    if (header) mentions.push({ type: 'bold', offset: 0, length: header[1].length });
+    const next = header ? header[1] + text.slice(header[0].length) : text;
+    for (const m of next.matchAll(MENTION)) {
+      const p = participants.find((x) => x.alias === m[1].toLowerCase());
+      if (p) mentions.push({ type: 'text_mention', offset: m.index, length: m[0].length, user: { id: Number(p.number), is_bot: false, first_name: p.alias } });
+    }
+    return { text: next, mentions };
+  }
+
+  /** The one-time code in a message: alone, or after `/start` or `/link`, which is how a link to the bot delivers it. */
+  codeIn(msg) { return /^(?:\/(?:start|link)(?:@\w+)?\s+)?([a-z0-9]{12})$/.exec(String(msg.text ?? '').trim())?.[1] ?? null; }
+
+  get paired() { return isToken(readJson(this.file)?.token); }
+
+  get running() { return !!this.loop; }
+
+  get me() { return this.bot ? [String(this.bot.id)] : []; }
+
+  /** There is no phone number to compare. */
+  get account() { return null; }
+
+  #change(status, reason) {
+    if (this.state.status === status && this.state.reason === reason) return;
+    this.state = { status, reason };
+    this.handlers.changed();
+  }
+
+  // ---------------------------------------------------------------- connection
+
+  #stamp() { try { return fs.statSync(this.file).mtimeMs; } catch { return null; } }
+
+  async start() {
+    if (this.loop) return;
+    this.stamp = this.#stamp();
+    const { token } = readJson(this.file) ?? {};
+    if (!isToken(token)) { this.#change('disconnected', 'no_login'); return; }
+    this.api = new BotApi(token, this.base);
+    this.bot = null;
+    this.#change('disconnected', 'connecting');
+    this.abort = new AbortController();
+    this.loop = this.#run(this.abort.signal);
+  }
+
+  async #run(signal) {
+    let failures = 0;
+    while (!signal.aborted) {
+      try {
+        this.bot ??= await this.#identify(signal);
+        await this.#poll(signal);
+        failures = 0;
+        this.#change('connected', 'connected');
+      } catch (e) {
+        if (signal.aborted) return;
+        failures++;
+        const code = e instanceof EngineError ? e.code : 'no_answer';
+        if (failures === 1 || failures % 20 === 0) this.log('telegram_failure', { code });
+        // Insisting does not help: it waits for another token.
+        if (code === 'token_refused') { this.#change('disconnected', code); return; }
+        if (e.retryAfter) { await pause(e.retryAfter * 1000, signal); continue; }
+        // The question left open by a courier that just stopped answers "in use" once.
+        if (code !== 'bot_in_use' || failures > 2) this.#change('disconnected', ['bot_in_use', 'webhook_set'].includes(code) ? code : 'no_network');
+        await pause(Math.min(this.retry * 2 ** (failures - 1), 60_000), signal);
+      }
+    }
+  }
+
+  async #identify(signal) {
+    const { id, username, can_read_all_group_messages: readsGroups } = await this.api.call('getMe', {}, { signal });
+    return { id, username, readsGroups: readsGroups === true };
+  }
+
+  /** One question for new messages. The next one, with a higher `offset`, is what tells the server these were kept: they are already on disk. */
+  async #poll(signal) {
+    const timeout = this.state.status === 'connected' ? this.pollSeconds : 0; // the first one answers right away, and says it is connected
+    const updates = await this.api.call('getUpdates', { offset: this.offset, timeout, allowed_updates: ['message', 'edited_message'] }, { timeout: (timeout + 20) * 1000, signal });
+    for (const u of updates) {
+      try { this.#arrived(u); } catch (e) { this.log('passing_failure', { where: 'incoming', code: e?.code ?? e?.name ?? 'unknown' }); }
+      this.offset = u.update_id + 1;
+    }
+  }
+
+  #arrived(update) {
+    const msg = update.message ?? (update.edited_message && { ...update.edited_message, edited: true });
+    // An edit without text is a live location moving, or a poll: nobody said anything new.
+    if (!msg?.chat || (msg.edited && msg.text === undefined && msg.caption === undefined)) return;
+    const chat = String(msg.chat.id);
+    if (msg.migrate_to_chat_id) { this.handlers.moved(chat, String(msg.migrate_to_chat_id)); return; }
+    const group = this.isGroup(chat);
+    // A message in the name of a chat (anonymous admin, channel) brings a made-up sender: there is no telling who wrote it.
+    const author = msg.sender_chat || !msg.from || msg.from.is_bot ? null : String(msg.from.id);
+    if (!group && author !== chat) return;
+    this.handlers.receive([{ key: { remoteJid: chat, ...(group ? { participant: author } : {}), id: `${idOf(msg)}${msg.edited ? `:${msg.edit_date}` : ''}` }, msg }]);
+  }
+
+  /** Called on each cycle: with another token in the file, starts over with it. */
+  maintain() {
+    if (this.stopping || this.#stamp() === this.stamp) return;
+    this.stamp = this.#stamp();
+    this.abort?.abort();
+    this.loop = null;
+    this.offset = undefined;
+    this.#change('disconnected', 'connecting');
+  }
+
+  async stop() {
+    this.stopping = true;
+    this.abort?.abort();
+    await this.loop;
+    this.loop = null;
+    return true;
+  }
+
+  // ---------------------------------------------------------------- receiving
+
+  /** By the id the server gives. The @username and the name are not looked at. */
+  async authorNumber({ remoteJid, participant }) { return numberOf(this.isGroup(remoteJid) ? participant : remoteJid); }
+
+  async download(_, { file_id: id }, file, limit) {
+    if (!this.api) throw new EngineError('disconnected');
+    const { signal } = this.abort;
+    const { file_path: filePath } = await this.api.call('getFile', { file_id: id }, { signal });
+    if (!filePath) throw new EngineError('no_file');
+    const out = fs.openSync(file, 'w');
+    let size = 0;
+    try {
+      for await (const chunk of await this.api.file(filePath, signal)) {
+        size += chunk.length;
+        if (size > limit) throw new EngineError('too_large');
+        fs.writeSync(out, chunk);
+      }
+    } catch (e) { throw e instanceof EngineError ? e : new EngineError('no_answer'); } finally { fs.closeSync(out); }
+  }
+
+  // ---------------------------------------------------------------- sending
+
+  /** Only for us: the server gives the real id with the answer. */
+  newId() { return `telegram-${randomBytes(8).toString('hex')}`; }
+
+  /** Same answers as in `engine.mjs`. `mentions` are entities, from `compose`. 'confirmed' means the API accepted it, not that anyone received or read it. */
+  sendText(jid, text, id, mentions = [], quote = null) {
+    return this.#send('sendMessage', jid, { text, entities: mentions, link_preview_options: { is_disabled: true } }, id, quote);
+  }
+
+  sendFile(jid, { path: file, kind, name, mime, caption, mentions = [] }, id, quote = null) {
+    const { size } = fs.statSync(file);
+    const { width = 0, height = 0 } = kind === 'image' ? imageSize(file) : {};
+    // What the server does not take as a photo goes as a document, whole.
+    const photo = kind === 'image' && ['image/jpeg', 'image/png', 'image/webp'].includes(mime) && size <= this.limits.photo && width + height <= this.limits.photoSides
+      && Math.max(width, height) <= 20 * Math.max(1, Math.min(width, height));
+    const field = photo ? 'photo' : kind === 'video' ? 'video' : 'document';
+    return this.#send({ photo: 'sendPhoto', video: 'sendVideo', document: 'sendDocument' }[field], jid, { caption, caption_entities: mentions }, id, quote, { field, path: file, name, mime });
+  }
+
+  sendVoice(jid, file, id, quote = null) {
+    return this.#send('sendVoice', jid, {}, id, quote, { field: 'voice', path: file, name: path.basename(file), mime: 'audio/ogg' });
+  }
+
+  async #send(method, jid, params, id, quote, file = null) {
+    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    const all = { chat_id: Number(jid), ...params, ...(quote ? { reply_parameters: { message_id: Number(quote.id.split(':')[1]), allow_sending_without_reply: true } } : {}) };
+    // Half an hour at most, counting on a 50 KB per second internet.
+    const timeout = file ? Math.min(2 * 60_000 + fs.statSync(file.path).size / 50, 30 * 60_000) : 60_000;
+    try {
+      const sent = await this.api.call(method, all, { file, timeout });
+      this.handlers.confirm(id, 'confirmed', `${jid}:${sent.message_id}`);
+      return 'confirmed';
+    } catch (e) {
+      if (!(e instanceof EngineError)) throw new EngineError(`send_${e?.code ?? 'failed'}`);
+      if (e.left) return 'uncertain';
+      if (e.movedTo) this.handlers.moved(jid, e.movedTo);
+      throw e;
+    }
+  }
+
+  /** 👍 on a received message. */
+  async react({ remoteJid, id }, symbol = '👍') {
+    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    await this.api.call('setMessageReaction', { chat_id: Number(remoteJid), message_id: Number(id.split(':')[1]), reaction: [{ type: 'emoji', emoji: symbol }] }, { timeout: 30_000 });
+  }
+
+  // ---------------------------------------------------------------- lookups
+
+  /** What the API does not let a bot do: list its groups, create one or add someone. The command says so, instead of trying. */
+  managesGroups = false;
+
+  /** Can the bot write to this person? Null if so, or the reason: a bot only writes to whoever pressed Start. */
+  async unreachable(number) {
+    try { await this.api.call('getChat', { chat_id: Number(number) }); return null; } catch (e) { return e.code; }
+  }
+
+  /** Aliases of who is seen out of the group. Without being an admin, the bot may not get the answer: then nothing is said. */
+  async missing(id, people) {
+    await this.api.call('getChat', { chat_id: Number(id) }); // throws if the bot is not there
+    const out = [];
+    for (const p of people) {
+      const member = await this.api.call('getChatMember', { chat_id: Number(id), user_id: Number(p.number) }).catch(() => null);
+      if (['left', 'kicked'].includes(member?.status)) out.push(p.alias);
+    }
+    return out;
+  }
+
+  /** Does it receive every message of the group? If not, only the ones addressed to it (privacy mode). Asks again: the person may have just changed it. */
+  async hearsAll(id) {
+    this.bot = await this.#identify(this.abort.signal);
+    if (this.bot.readsGroups) return true;
+    const own = await this.api.call('getChatMember', { chat_id: Number(id), user_id: this.bot.id }).catch(() => null);
+    return ['administrator', 'creator'].includes(own?.status);
+  }
+}

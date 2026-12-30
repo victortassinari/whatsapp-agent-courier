@@ -2,14 +2,19 @@
  * Everything that talks to WhatsApp, behind a few functions: `start`, `sendText`, `sendFile`, `sendVoice`, `react`, `download`, `state` and
  * `stop`, plus the number and group lookups. What arrives and what the server confirms go out through the functions passed to `listen`.
  *
+ * It is one of the two networks: `telegram.mjs` has the same functions, and the service only knows these.
+ *
  * No function here writes a number, name or text to the log: errors go out with a code only.
  */
 import {
   areJidsSameUser, generateMessageIDV2, getAudioDuration, isJidBroadcast, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode,
-  jidNormalizedUser, WAMessageStatus,
+  jidNormalizedUser, proto, WAMessageStatus,
 } from 'baileys';
 import fs from 'node:fs';
+import { Addresses } from './addresses.mjs';
+import { translate } from './message.mjs';
 import { PACKAGE } from './package.mjs';
+import { mentionPeople } from './rules.mjs';
 import { openSession, setAsideOldSession } from './session.mjs';
 
 /** Drops where insisting does not help, or makes it worse: stops and warns. The login stays saved in all of them. */
@@ -80,6 +85,39 @@ export class Engine {
    * `ignore(jid)`: group that is not interesting, so it is not even decrypted.
    */
   listen(handlers) { Object.assign(this.handlers, handlers); }
+
+  // ---------------------------------------------------------------- what is particular to this network
+
+  network = 'whatsapp';
+
+  label = 'WhatsApp';
+
+  addressOf(number) { return addressOf(number); }
+
+  isGroup(jid) { return isGroup(jid); }
+
+  numberOf(jid) { return numberOf(jid); }
+
+  addresses() { return new Addresses({ dir: this.dir, now: this.now }); }
+
+  translate(msg) { return translate(msg, this.me); }
+
+  /** The message as text, to wait on disk, and back. */
+  pack(msg) { return Buffer.from(proto.WebMessageInfo.encode(proto.WebMessageInfo.fromObject(msg)).finish()).toString('base64'); }
+
+  unpack(text) { return proto.WebMessageInfo.decode(Buffer.from(text, 'base64')); }
+
+  /** The final text and what `mentions` takes, in the sending functions. */
+  compose(text, participants, canonical) {
+    const r = mentionPeople(text, participants, canonical);
+    return { text: r.text, mentions: r.numbers.map(addressOf) };
+  }
+
+  /** Aliases of who is not in the group. */
+  async missing(id, people, addresses) {
+    const numbers = await this.participants(id);
+    return people.filter((p) => !numbers.some((n) => addresses.matches(n, p.number) === true)).map((p) => p.alias);
+  }
 
   get paired() { return this.session?.paired() ?? false; }
 
@@ -336,36 +374,37 @@ export class Engine {
   newId() { return generateMessageIDV2(this.session?.state.creds.me?.id); }
 
   /** @returns {Promise<'confirmed'|'refused'|'uncertain'>} Throws EngineError when it is certain that nothing left. */
-  /** `mentions`: addresses of the mentioned people, whose number is already in the text after the @. */
-  sendText(jid, text, id, mentions = []) {
+  /** `mentions`: addresses of the mentioned people, whose number is already in the text after the @. `quote`: `{ id, participant, text }`, what is being answered. */
+  sendText(jid, text, id, mentions = [], quote = null) {
     // No link preview: it would make the computer open the address in the text.
-    return this.#send(jid, { text, linkPreview: null, ...(mentions.length ? { mentions } : {}) }, id);
+    return this.#send(jid, { text, linkPreview: null, ...(mentions.length ? { mentions } : {}) }, id, SEND_WAIT, quote);
   }
 
   /** `kind`: 'image', 'video' or 'document'. */
-  sendFile(jid, { path: file, kind, name, mime, caption, mentions = [] }, id) {
+  sendFile(jid, { path: file, kind, name, mime, caption, mentions = [] }, id, quote = null) {
     const common = { mimetype: mime, caption, ...(mentions.length ? { mentions } : {}) };
     // Half an hour at most, counting on a 50 KB per second internet.
     const limit = Math.min(SEND_WAIT + fs.statSync(file).size / 50, 30 * 60_000);
     // `jpegThumbnail` null: the package would call outside programs (ffmpeg) to make the thumbnail.
-    if (kind === 'image') return this.#send(jid, { image: { url: file }, jpegThumbnail: null, ...imageSize(file), ...common }, id, limit);
-    if (kind === 'video') return this.#send(jid, { video: { url: file }, jpegThumbnail: null, ...common }, id, limit);
-    return this.#send(jid, { document: { url: file }, fileName: name, ...common }, id, limit);
+    if (kind === 'image') return this.#send(jid, { image: { url: file }, jpegThumbnail: null, ...imageSize(file), ...common }, id, limit, quote);
+    if (kind === 'video') return this.#send(jid, { video: { url: file }, jpegThumbnail: null, ...common }, id, limit, quote);
+    return this.#send(jid, { document: { url: file }, fileName: name, ...common }, id, limit, quote);
   }
 
   /** Voice message, from an Ogg/Opus file. It takes no caption. It goes without the drawing of the sound wave: making it would need one more dependency. */
-  async sendVoice(jid, file, id) {
+  async sendVoice(jid, file, id, quote = null) {
     const duration = await getAudioDuration(file);
-    return this.#send(jid, { audio: { url: file }, ptt: true, ...(duration ? { seconds: Math.ceil(duration) } : {}), mimetype: 'audio/ogg; codecs=opus' }, id);
+    return this.#send(jid, { audio: { url: file }, ptt: true, ...(duration ? { seconds: Math.ceil(duration) } : {}), mimetype: 'audio/ogg; codecs=opus' }, id, SEND_WAIT, quote);
   }
 
-  async #send(jid, content, id, limit = SEND_WAIT) {
+  async #send(jid, content, id, limit = SEND_WAIT, quote = null) {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');
     const server = new Promise((r) => { this.waitingServer.set(id, r); });
     this.built = false;
     let deadline = defer(limit);
     try {
-      const sending = this.socket.sendMessage(jid, content, { messageId: id });
+      const quoted = quote && { key: { remoteJid: jid, fromMe: false, id: quote.id, ...(quote.participant ? { participant: quote.participant } : {}) }, message: { conversation: quote.text } };
+      const sending = this.socket.sendMessage(jid, content, { messageId: id, ...(quoted ? { quoted } : {}) });
       const msg = await Promise.race([sending, deadline.p]);
       // Past the deadline, but it may still leave at any moment: there is no telling that it did not leave.
       if (msg === 'timeout') { sending.catch(() => {}); return 'uncertain'; }

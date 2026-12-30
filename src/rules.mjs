@@ -99,8 +99,9 @@ export function waitReason(item, { config, counter, now = new Date() }) {
 
 const clean = (t, max) => String(t ?? '').replace(/[\p{Cc}\p{Cf}*_~`#[\]]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
-/** Checks and cleans a request from the queue. `owner`: the owner's alias, which as a target is the same as none. Returns `{ item }` or `{ error }`. */
-export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER) {
+/** Checks and cleans a request from the queue. `owner`: the owner's alias, which as a target is the same as none. `ownerToo`: other targets that
+ *  are also a conversation with the owner. Returns `{ item }` or `{ error }`. */
+export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER, ownerToo = []) {
   if (!p || typeof p !== 'object') return { error: 'unreadable_request' };
   if (!/^\d{13}-[0-9a-f]{8}$/.test(p.id) || `${p.id}.json` !== fileName) return { error: 'unreadable_request' };
   if (!/^#[a-z2-9]{4}$/.test(p.tag) || !['notice', 'question', 'file', 'voice'].includes(p.type)) return { error: 'unreadable_request' };
@@ -115,7 +116,9 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER) {
   // Text only, without signature, to copy and paste: only to the owner, because in a group the signature says who wrote it.
   const plain = p.plain === true;
   const to = p.to == null || [DEFAULT_OWNER, owner].includes(p.to) ? null : p.to;
-  if (plain && (p.type !== 'notice' || to)) return { error: 'plain_owner_only' };
+  if (plain && (p.type !== 'notice' || (to && !ownerToo.includes(to)))) return { error: 'plain_owner_only' };
+  // The received message this one answers, by the `id` the agent saw.
+  if (p.replyTo != null && !/^\d{13}-[0-9a-f]{16}$/.test(p.replyTo)) return { error: 'unreadable_request' };
   if (typeof p.text !== 'string' || (!p.text.trim() && (voice || !file))) return { error: 'empty_text' };
   // Removes control characters, except line break (and tab, when the text is for copying).
   const withoutCr = p.text.replace(/\r\n?/g, '\n');
@@ -131,6 +134,7 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER) {
       created: Number(p.id.slice(0, 13)),
       ...(to ? { to } : {}),
       ...(plain ? { plain } : {}),
+      ...(p.replyTo ? { replyTo: p.replyTo } : {}),
       ...(mention.length ? { mention } : {}),
       ...(file && {
         file: { name: file.name, size: file.size, sha256: file.sha256, asDocument: file.asDocument === true },
@@ -149,7 +153,7 @@ export function repeatKey(item) {
   // does this same calculation.
   const file = item.type === 'voice' ? null : item.file;
   return createHash('sha256').update([item.type, item.agent, item.project, t, file?.sha256 ?? '', file?.name ?? '', file?.asDocument ?? '',
-    ...(item.to ? [item.to] : []), ...(item.mention ? [`@${item.mention.join(' ')}`] : [])].join('\n')).digest('hex').slice(0, 32);
+    ...(item.to ? [item.to] : []), ...(item.mention ? [`@${item.mention.join(' ')}`] : []), ...(item.replyTo ? [`^${item.replyTo}`] : [])].join('\n')).digest('hex').slice(0, 32);
 }
 
 /**
@@ -173,6 +177,9 @@ export function buildMessage(item, times = 1, inGroup = false, L = locale('en'))
 export const buildSignature = ({ agent, project, tag, mention = [] }, L = locale('en')) =>
   [`*[${agent} · ${project}]* ${tag}\n${L.message.voiceAbove}`, ...mention.map((x) => `@${x}`)].join(' ');
 
+/** `@alias` in a text. Before the @ there cannot be a letter, digit or dot: otherwise an e-mail would become a mention. */
+export const MENTION = /(?<![\p{L}\p{N}_.@+-])@([a-z0-9][a-z0-9-]*)(?![\p{L}\p{N}_@]|\.[\p{L}\p{N}])/giu;
+
 /**
  * `@alias` of a group participant becomes a real mention: the person's phone rings and their name appears in place. `canonical` gives the number
  * as it is on WhatsApp; without it, or with an alias that is not from the group, the text stays as written. Returns `{ text, numbers }`. The number
@@ -180,8 +187,7 @@ export const buildSignature = ({ agent, project, tag, mention = [] }, L = locale
  */
 export function mentionPeople(text, participants, canonical) {
   const numbers = new Set();
-  // Before the @ there cannot be a letter, digit or dot: otherwise an e-mail would become a mention.
-  const next = text.replace(/(?<![\p{L}\p{N}_.@+-])@([a-z0-9][a-z0-9-]*)(?![\p{L}\p{N}_@]|\.[\p{L}\p{N}])/giu, (all, alias) => {
+  const next = text.replace(MENTION, (all, alias) => {
     const number = canonical(participants.find((p) => p.alias === alias.toLowerCase())?.number);
     if (!number) return all;
     numbers.add(number);

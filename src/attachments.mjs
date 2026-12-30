@@ -102,10 +102,10 @@ export async function checkDigest(file, { size, sha256 }) {
 const TYPES = [['image/', 'photo'], ['video/', 'video'], ['audio/', 'audio']];
 
 /**
- * Keeps a received file in `received/YYYY-MM-DD/`, named `Type - WhatsApp (YYYY-MM-DD) - NN name.ext`, never overwriting. Marks the file as
+ * Keeps a received file in `received/YYYY-MM-DD/`, named `Type - WhatsApp (YYYY-MM-DD) - NN name.ext` (or `Telegram`), never overwriting. Marks the file as
  * coming from the internet, so Windows warns before opening it.
  */
-export function keepReceived(temporary, suggested, { received, day }) {
+export function keepReceived(temporary, suggested, { received, day, label = 'WhatsApp' }) {
   const name = cleanName(suggested);
   const mime = mimeOf(name);
   const type = TYPES.find(([p]) => mime.startsWith(p))?.[1] ?? 'document';
@@ -113,7 +113,7 @@ export function keepReceived(temporary, suggested, { received, day }) {
   fs.mkdirSync(folder, { recursive: true });
   for (let n = 1; n < 10_000; n++) {
     const number = `(${day}) - ${String(n).padStart(2, '0')} `;
-    const final = `${type[0].toUpperCase()}${type.slice(1)} - WhatsApp ${number}${name}`;
+    const final = `${type[0].toUpperCase()}${type.slice(1)} - ${label} ${number}${name}`;
     // The number belongs to the whole day: if any file already has it, move on to the next.
     if (fs.readdirSync(folder).some((x) => x.includes(number))) continue;
     const target = path.join(folder, final);
