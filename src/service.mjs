@@ -8,9 +8,10 @@ import path from 'node:path';
 import { sendingKind, checkCopy, checkDigest, isVoice, keepReceived, mimeOf } from './attachments.mjs';
 import { DAMAGED, writeJson, readWithStatus, readJson, readOrFail, cleanOld, listJson } from './files.mjs';
 import {
-  DEFAULT_OWNER, MAIN_ACCOUNT, checkNewGroup, moveGroup, numberDigest, readList, sameNumber, saveAccount, saveConversation, saveNewGroup, saveParticipant,
+  DEFAULT_OWNER, MAIN_ACCOUNT, checkNewGroup, isGuest, moveGroup, numberDigest, readList, sameNumber, saveAccount, saveConversation, saveNewGroup, saveParticipant,
 } from './contacts.mjs';
 import { EngineError } from './engine.mjs';
+import { ANSWER_WINDOW, GUEST_TEXT, Guests } from './guests.mjs';
 import {
   authorityOf, repeatKey, counterOfDay, localDay, inQuietHours, route, routeFromConversation, readConfig, buildMessage, buildSignature, waitReason,
   replaceMentions, validateRequest,
@@ -84,6 +85,7 @@ export class Service {
     this.primary = account === MAIN_ACCOUNT; // whose is a notice without a target
     this.names = []; // targets that also mean the owner, on this account
     this.elsewhere = []; // targets of the other accounts
+    this.guests = new Guests({ file: c.guests, account, now });
     this.pausedUntil = 0; // the server asked for a pause
     this.badList = null; // why the current file does not serve
     this.unreadable = new Map(); // since when each queue request does not open
@@ -108,7 +110,7 @@ export class Service {
    * (vanished, saved halfway), the last good list applies: with an empty list, everything that arrived would be discarded.
    */
   #readContacts() {
-    const { reason = null, contacts, owner, conversations, errors, account, elsewhere } = readList(this.c.contacts, this.account);
+    const { reason = null, contacts, guests, owner, conversations, errors, account, elsewhere } = readList(this.c.contacts, this.account);
     if (reason === 'account_missing') return; // it left the file, and whoever started it is about to stop it
     if (reason !== this.badList) {
       this.badList = reason;
@@ -126,6 +128,7 @@ export class Service {
     this.owner = owner;
     this.conversations = conversations;
     this.elsewhere = elsewhere;
+    this.guests.configure(guests);
     Object.assign(this, { primary: account.primary, names: account.names });
     const list = JSON.stringify(errors);
     if (list === this.conversationErrors) return;
@@ -147,6 +150,9 @@ export class Service {
   /** The receipts of this account. */
   get receipts() { return this.shared.receipts.filter((r) => (r.account ?? MAIN_ACCOUNT) === this.account); }
 
+  /** A conversation by its alias, a guest's included; null if there is none. */
+  #conv(alias) { return this.conversations.find((x) => x.alias === alias) ?? this.guests.find(alias); }
+
   /** Is this target the owner's conversation? */
   #toOwner(to) { return !to || this.names.includes(to); }
 
@@ -162,6 +168,7 @@ export class Service {
     try {
       this.state = {
         network: this.engine.network,
+        guests: !!this.guests.limits,
         names: this.names,
         pid: process.pid,
         started: this.started,
@@ -483,7 +490,7 @@ export class Service {
     const r = this.shared.receipts.find((x) => x.id === item.id);
     const holder = r && (r.account ?? MAIN_ACCOUNT);
     if (holder && this.shared.live().includes(holder)) return holder === this.account;
-    if (!item.to && this.shared.live().includes(item.account)) return item.account === this.account;
+    if ((!item.to || isGuest(item.to)) && this.shared.live().includes(item.account)) return item.account === this.account;
     if (!item.to) return this.primary;
     if (this.names.includes(item.to) || this.conversations.some((x) => x.alias === item.to)) return true;
     return this.primary && !this.elsewhere.includes(item.to);
@@ -545,7 +552,9 @@ export class Service {
       this.#finish(item, 'refused', { reason: `secret: ${secret}` });
       return;
     }
-    const conv = this.conversations.find((x) => x.alias === item.to);
+    const conv = this.#conv(item.to);
+    const closed = this.#guestRefusal(item);
+    if (closed) { this.#finish(item, 'refused', { reason: closed }); return; }
     if (item.account && item.account !== this.account) { this.#finish(item, 'refused', { reason: 'unknown_recipient' }); return; }
     if (item.plain && !this.#toOwner(item.to)) { this.#finish(item, 'refused', { reason: 'plain_owner_only' }); return; }
     if (item.mention && !(conv?.type === 'group' && item.mention.every((a) => conv.participants.some((p) => p.alias === a)))) {
@@ -568,6 +577,14 @@ export class Service {
       return;
     }
     this.#receipt(item, 'queued', { created: item.created });
+  }
+
+  /** A guest is only ever answered: why this request is not that, or null. */
+  #guestRefusal(item) {
+    if (!isGuest(item.to)) return null;
+    const x = item.type !== 'question' && item.replyTo && readJson(path.join(this.c.guestReplies, `${item.replyTo}.json`));
+    if (!x || x.conversation !== item.to) return 'guest_answer_only';
+    return !this.guests.find(item.to) || this.now() - Math.min(x.written ?? x.received, x.received) > ANSWER_WINDOW ? 'guest_closed' : null;
   }
 
   /** What this network does not carry, whatever the configuration says. */
@@ -598,6 +615,7 @@ export class Service {
   /** Address of a conversation (null: the owner's). Returns null if the number is not on WhatsApp, undefined if it is not known yet. */
   #addressFor(conv) {
     if (conv?.type === 'group') return conv.id;
+    if (conv?.type === 'guest') return this.engine.addressOf(conv.number); // as the server gave it: nobody typed it
     const canon = this.addresses.canonical(conv ? conv.number : this.contacts.notifyTo);
     return canon ? this.engine.addressOf(canon) : canon;
   }
@@ -619,11 +637,13 @@ export class Service {
       }
       // No receipt, just arrived: it goes through the check first. With a final receipt, only deletion is left: never send again.
       if (receipt?.state !== 'queued') continue;
-      const conv = item.to ? this.conversations.find((x) => x.alias === item.to) : null;
+      const conv = item.to ? this.#conv(item.to) : null;
+      const closed = this.#guestRefusal(item);
+      if (closed) { this.#finish(item, 'refused', { reason: closed }); continue; }
       if (!this.#toOwner(item.to) && !conv) { this.#finish(item, 'refused', { reason: 'unknown_recipient' }); continue; }
       const target = this.#addressFor(conv);
       const wait = target === undefined ? 'connecting' : target === null ? 'number_not_on_whatsapp'
-        : this.now() < this.pausedUntil ? 'rate_limited' : this.now() < failuresOf(item).until ? receipt.reason : waitReason(item, { config, counter, now: nowDate });
+        : this.now() < this.pausedUntil ? 'rate_limited' : this.now() < failuresOf(item).until ? receipt.reason : waitReason(item, { config: conv?.type === 'guest' && this.guests.justWrote(item.to) ? { ...config, quietHours: null } : config, counter, now: nowDate });
       if (wait) {
         if (receipt.reason !== wait) this.#receipt(item, 'queued', { reason: wait });
         continue;
@@ -643,10 +663,12 @@ export class Service {
     const isSpeech = item.type === 'voice';
     // The missing signature is saved before the audio leaves: if the courier crashes halfway, it still goes. In the owner's conversation there is
     // none: only the owner and the agents are there, and quoting the audio is enough to answer.
-    const signs = isSpeech && !!conv;
+    const signs = isSpeech && !!conv && conv.type !== 'guest';
     this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId, ...(item.replyTo ? { quoted: !!this.#quoteFor(item, conv) } : {}), ...(signs ? { signature: 'missing' } : {}) });
     const inGroup = conv?.type === 'group';
-    const { text, mentions } = this.engine.compose(buildMessage(item, receipt.times, inGroup, this.#L()), inGroup ? conv.participants : [], (n) => this.addresses.canonical(n), { plain: item.plain });
+    // A stranger has nothing to do with the names of the owner's agents and projects.
+    const plain = item.plain || conv?.type === 'guest';
+    const { text, mentions } = this.engine.compose(buildMessage(plain ? { ...item, plain } : item, receipt.times, inGroup, this.#L()), inGroup ? conv.participants : [], (n) => this.addresses.canonical(n), { plain });
     const quote = this.#quoteFor(item, conv);
     const keepAlive = setInterval(() => { this.lastCycle = this.now(); }, 10_000);
     try {
@@ -838,13 +860,17 @@ export class Service {
       if (e) return p.alias;
       doubt ||= e === null;
     }
-    return doubt ? undefined : null;
+    if (doubt) return undefined;
+    // Nobody from the list. Until the owner is known, it may be them.
+    if (!this.pairing || !this.guests.limits || !(this.engine.network === 'telegram' || /^[1-9]\d{7,14}$/.test(number))) return null;
+    x.guest = number;
+    return this.guests.aliasOf(number);
   }
 
   /** What distinguishes a message from any other: the conversation, who sent it and the id. The id alone is not enough: in a group, someone else may repeat it. */
   #keyOf(conversation, key, id = key.id) { return digest(conversation, key.participant ?? '', id, ...(this.account === MAIN_ACCOUNT ? [] : [this.account])); }
 
-  #saveIncoming({ key, msg, update = false, arrived }, conversation) {
+  #saveIncoming({ key, msg, update = false, arrived, guest = null }, conversation) {
     const m = this.engine.translate(msg);
     const unproven = update || !!m?.tampered;
     const id = update ? digest(this.#keyOf(conversation, key), 'update', m?.text ?? '') : this.#keyOf(conversation, key);
@@ -858,6 +884,7 @@ export class Service {
       const waiting = listJson(this.c.incoming).find((n) => n.endsWith(`-${target}.json`));
       if (waiting) { this.#done(waiting, target, id); return; }
     }
+    if (guest && !same && !this.guests.admit(conversation, guest, this.engine.publicName(msg))) { this.#guestLeftOut(); return; }
     // The name sets the order: messages from the same millisecond must not get mixed up.
     this.lastOrder = Math.max(arrived, this.lastOrder + 1);
     writeJson(path.join(this.c.incoming, same ?? `${this.lastOrder}-${id}.json`), {
@@ -865,6 +892,15 @@ export class Service {
       key: { remoteJid: key.remoteJid, remoteJidAlt: key.remoteJidAlt, participant: key.participant, participantAlt: key.participantAlt, id: key.id, fromMe: false },
       msg: this.engine.pack(msg),
     });
+  }
+
+  /** Beyond the day's limit nothing is kept. The owner hears it once a day, through the queue, as any other notice. */
+  #guestLeftOut() {
+    this.log('guest_left_out');
+    if (!this.guests.firstRefusalToday()) return;
+    const id = `${String(this.now()).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
+    const tag = `#${[...randomBytes(4)].map((b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('')}`;
+    writeJson(path.join(this.c.outbox, `${id}.json`), { id, tag, type: 'notice', text: this.#L().service.guestLimit(this.account), urgent: false, agent: 'Courier', project: 'guests' });
   }
 
   /** A large video can take minutes to download: after 5 seconds the cycle moves on, and notices go out meanwhile. */
@@ -915,6 +951,7 @@ export class Service {
   /** Delivers a message. Returns false if it, and the following ones in the same conversation, need to wait. */
   async #deliver(name, x) {
     const id = name.slice(0, -5).split('-')[1];
+    if (isGuest(x.conversation)) return this.#deliverGuest(name, id, x);
     const inGroup = this.engine.isGroup(x.key.remoteJid);
     const conv = x.conversation === this.owner ? null : this.conversations.find((c) => c.alias === x.conversation) ?? null;
     // The owner's alias changed while it waited on disk: it may still be theirs, and only the number below says whether it is.
@@ -969,6 +1006,41 @@ export class Service {
     return true;
   }
 
+  /**
+   * Delivers what a guest wrote: only words of theirs, with an authority that nothing in the message changes, linked to no question and to no
+   * agent. Files are not downloaded.
+   */
+  async #deliverGuest(name, id, x) {
+    const guest = this.guests.find(x.conversation);
+    if (this.seen.has(id) || !guest || this.engine.isGroup(x.key.remoteJid)) return this.#done(name);
+    const msg = this.engine.unpack(x.msg);
+    const m = this.engine.translate(msg);
+    const waiting = this.now() - x.arrived < OPEN_TIMEOUT;
+    if (m?.type === 'undecrypted') return waiting ? true : this.#done(name, `${id}c`);
+    if (!m || !['message', 'edit'].includes(m.type) || m.tampered || x.update) return this.#done(name);
+    const number = await this.engine.authorNumber(x.key);
+    if (!number && waiting) return false;
+    if (number !== guest.number) return this.#done(name);
+    const text = await replaceMentions(m.text, m.mentions, (jid, digits) => this.#mentionAlias(x.key.remoteJid, jid, digits, []));
+    this.lastReply = Math.max(this.now(), (this.lastReply ?? 0) + 1);
+    const next = `${this.lastReply}-${id}`;
+    fs.mkdirSync(this.c.guestReplies, { recursive: true });
+    if (!listJson(this.c.guestReplies).some((n) => n.endsWith(`-${id}.json`))) {
+      writeJson(path.join(this.c.guestReplies, `${next}.json`), {
+        id: next, received: this.now(), inReplyTo: null, tag: null, to: null, text: text.slice(0, GUEST_TEXT) || (m.media ? '' : TEXTS.noText),
+        attachments: m.media ? [{ error: 'a guest sent a file; the courier does not download files from guests' }] : [],
+        conversation: guest.alias, conversationType: 'guest', label: guest.label, account: this.account, network: this.engine.network,
+        from: guest.alias, role: 'guest', permission: null, authority: 'guest',
+        ...(m.writtenAt ? { written: m.writtenAt } : {}), ...(m.forwarded ? { forwarded: true } : {}), ...(m.replaced ? { edited: true } : {}),
+      });
+      this.#attempt('quotes', () => this.#keepQuote(next, x, m));
+    }
+    this.log('guest_message');
+    this.#done(name);
+    if (this.config.react && !m.media) this.toReact.push(x.key);
+    return true;
+  }
+
   /** Alias of whoever was mentioned: from the conversation, `courier` for our account, or null. `jid` is null for what was written by hand. */
   async #mentionAlias(conversation, jid, digits, people) {
     const { me } = this.engine;
@@ -1015,20 +1087,22 @@ export class Service {
       ...(uncertain ? { uncertain: true } : {}),
       ...(mentioned ? { mentioned: true } : {}),
     });
-    if (m) this.#attempt('quotes', () => {
-      const kept = Object.entries(readJson(this.c.quotes, {}) ?? {}).slice(-299);
-      writeJson(this.c.quotes, { ...Object.fromEntries(kept), [next]: { conversation: x.conversation, id: m.target ?? x.key.id, ...(x.key.participant ? { participant: x.key.participant } : {}) } });
-    });
+    if (m) this.#attempt('quotes', () => this.#keepQuote(next, x, m));
     const receipt = inReplyTo && this.receipts.find((r) => r.id === inReplyTo);
     if (receipt && !receipt.answered) this.#receipt(receipt, receipt.state, { answered: this.now(), reason: receipt.reason });
     this.log('reply', { linked: !!inReplyTo });
+  }
+
+  #keepQuote(next, x, m) {
+    const kept = Object.entries(readJson(this.c.quotes, {}) ?? {}).slice(-299);
+    writeJson(this.c.quotes, { ...Object.fromEntries(kept), [next]: { conversation: x.conversation, id: m.target ?? x.key.id, ...(x.key.participant ? { participant: x.key.participant } : {}) } });
   }
 
   /** What a request answers, for the engine to quote, or null: too old, or from another conversation. The text goes out anyway. */
   #quoteFor(item, conv) {
     const q = item.replyTo && readJson(this.c.quotes, {})?.[item.replyTo];
     if (!q || q.conversation !== (conv?.alias ?? this.owner)) return null;
-    return { ...q, text: String(readJson(path.join(this.c.replies, `${item.replyTo}.json`))?.text ?? '').slice(0, 300) };
+    return { ...q, text: String(readJson(path.join(conv?.type === 'guest' ? this.c.guestReplies : this.c.replies, `${item.replyTo}.json`))?.text ?? '').slice(0, 300) };
   }
 
   /** Downloads the file of a message. Returns the list for the reply, or null to try again later (up to 3 times). */

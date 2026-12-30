@@ -102,6 +102,9 @@ export class Engine {
 
   translate(msg) { return translate(msg, this.me); }
 
+  /** The name the person chose to show. It proves nothing. */
+  publicName(msg) { return msg.pushName ?? ''; }
+
   /** The message as text, to wait on disk, and back. */
   pack(msg) { return Buffer.from(proto.WebMessageInfo.encode(proto.WebMessageInfo.fromObject(msg)).finish()).toString('base64'); }
 

@@ -56,6 +56,9 @@ export function paths(dir = defaultDir()) {
     adminMade: path.join(dir, 'admin-made.json'),
     // Where each of the last messages delivered came from, by its id, so an answer can quote it. Addresses only, never the text.
     quotes: path.join(dir, 'quotes.json'),
+    // What people who are not registered wrote, apart from `replies/`, so only `listen --account` sees it. It only exists if some account takes guests.
+    guestReplies: path.join(dir, 'guest-replies'),
+    guests: path.join(dir, 'guests.json'),
     contacts: path.join(dir, 'contacts.json'),
     // The voice key, written by the owner, and what the voice cost. Only the client opens them; here, only the migration carries them along.
     voice: path.join(dir, 'voice.env'),
@@ -86,7 +89,7 @@ export function accountPaths(c, alias) {
     session: path.join(dir, 'session'), incoming: path.join(dir, 'incoming'), transcribe: path.join(dir, 'transcribe'), commands: path.join(dir, 'commands'),
     counter: path.join(dir, 'counter.json'), pairing: path.join(dir, 'pairing.json'), seen: path.join(dir, 'seen.json'), code: path.join(dir, 'code.json'),
     groups: path.join(dir, 'groups.json'), groupCreated: path.join(dir, 'group-created.json'), membersAdded: path.join(dir, 'members-added.json'),
-    adminMade: path.join(dir, 'admin-made.json'), diagnosis: path.join(dir, 'diagnosis.json'), quotes: path.join(dir, 'quotes.json'),
+    adminMade: path.join(dir, 'admin-made.json'), diagnosis: path.join(dir, 'diagnosis.json'), quotes: path.join(dir, 'quotes.json'), guests: path.join(dir, 'guests.json'),
     // The Telegram bot token, which is the whole login of that account. Only the setup writes it, and only the courier reads it.
     bot: path.join(dir, 'session', 'bot.json'),
     // The one-time code somebody has to send to the bot, and how it ended.
@@ -203,8 +206,8 @@ export function cleanOld(c, days, now = Date.now()) {
       } catch { /* still in use, or already gone: next time */ }
     }
   };
-  for (const folder of [c.receipts, c.replies, c.read, c.listeners]) clean(folder, (n) => n.endsWith('.json'), days * 86_400_000);
+  for (const folder of [c.receipts, c.replies, c.guestReplies, c.read, c.listeners]) clean(folder, (n) => n.endsWith('.json'), days * 86_400_000);
   clean(c.incoming, (n) => n.endsWith(DAMAGED), days * 86_400_000);
-  for (const folder of [c.dir, ...(c.accountDir ? [c.accountDir, c.session] : []), c.outbox, c.receipts, c.replies, c.transcribe, c.read, c.listeners, c.incoming]) clean(folder, (n) => n.endsWith('.tmp'), 3_600_000);
+  for (const folder of [c.dir, ...(c.accountDir ? [c.accountDir, c.session] : []), c.outbox, c.receipts, c.replies, c.guestReplies, c.transcribe, c.read, c.listeners, c.incoming]) clean(folder, (n) => n.endsWith('.tmp'), 3_600_000);
   return deleted;
 }

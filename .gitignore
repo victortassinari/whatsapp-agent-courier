@@ -21,6 +21,8 @@ group-created.json
 members-added.json
 admin-made.json
 quotes.json
+guests.json
+guest-replies/
 link.json
 linked.json
 bot.json

@@ -1,6 +1,6 @@
 /** Sending rules, without disk or network: configuration, quiet hours, daily limit, repetition, final text and who owns the reply. */
 import { createHash } from 'node:crypto';
-import { isAlias, DEFAULT_OWNER } from './contacts.mjs';
+import { isAlias, DEFAULT_OWNER, isGuest } from './contacts.mjs';
 import { fileLimits } from './attachments.mjs';
 import { readTranscription } from './transcription.mjs';
 import { locale } from './locales.mjs';
@@ -135,8 +135,8 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER, owne
       ...(to ? { to } : {}),
       ...(plain ? { plain } : {}),
       ...(p.replyTo ? { replyTo: p.replyTo } : {}),
-      // The answer to the owner leaves by the account they wrote to, whatever the default is now.
-      ...(isAlias(p.account) && !to ? { account: p.account } : {}),
+      // The answer to the owner, or to a guest, leaves by the account they wrote to, whatever the default is now.
+      ...(isAlias(p.account) && (!to || isGuest(to)) ? { account: p.account } : {}),
       ...(mention.length ? { mention } : {}),
       ...(file && {
         file: { name: file.name, size: file.size, sha256: file.sha256, asDocument: file.asDocument === true },

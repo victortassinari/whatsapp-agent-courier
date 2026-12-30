@@ -63,7 +63,7 @@ test('sends plain text with the signature in bold, and only says confirmed', asy
   assert.equal(r.state, 'sent');
   assert.equal(r.confirmation, 'confirmed');
   assert.equal(r.network, 'telegram');
-  assert.match(r.messageId, new RegExp(`^${OWNER}:\\d+$`));
+  assert.match(r.messageId, /^p:\d+$/);
   const [{ params }] = x.tg.sent;
   assert.equal(params.chat_id, OWNER);
   assert.ok(params.text.includes('done: *not bold* <b> _x_'));
@@ -92,6 +92,25 @@ test('authority comes only from the numeric id', async () => {
   assert.equal(forwarded.got[0].authority, null);
   const anonymous = await x.hear(OWNER, 'as the group', { chat: GROUP, sender_chat: { id: GROUP, type: 'supergroup' } });
   assert.equal(anonymous.got[0]?.authority ?? null, null);
+});
+
+test('with guests on, a stranger is heard apart and answered, without their id anywhere the agents see', async () => {
+  const x = await build({ contacts: { accounts: { telegram: { type: 'telegram', owner_id: OWNER, guests: { enabled: true } } } } });
+  await x.connect();
+  const { m, got } = await x.hear(STRANGER, 'hello', { user: { first_name: 'Rui', last_name: 'Lima' } });
+  assert.equal(got.length, 0);
+  const folder = path.join(x.dir, 'guest-replies');
+  const [name] = fs.readdirSync(folder);
+  const g = readJson(path.join(folder, name));
+  assert.deepEqual([g.authority, g.label, g.account], ['guest', 'Rui Lima', 'telegram']);
+  const p = x.request('hi, Rui', { to: g.conversation, replyTo: g.id, account: 'telegram' });
+  await x.run();
+  assert.equal(x.receipt(p).state, 'sent');
+  const { params } = x.tg.sent.at(-1);
+  assert.deepEqual([params.chat_id, params.text, params.reply_parameters.message_id], [STRANGER, 'hi, Rui', m.message_id]);
+  for (const text of [JSON.stringify(g), JSON.stringify(x.receipt(p)), ...x.logs, fs.readFileSync(path.join(x.dir, 'state.json'), 'utf8')]) assert.ok(!text.includes(String(STRANGER)));
+  assert.equal((await x.hear(STRANGER, 'in a group', { chat: -1000000077 })).got.length, 0);
+  assert.equal(fs.readdirSync(folder).length, 1);
 });
 
 test('a reply quotes the message, and an answer to a question finds it', async () => {
@@ -272,7 +291,7 @@ test('translation: service notices, edits and mentions of the bot', () => {
   assert.equal(m.text, `😀 @${BOT.id} go`);
   assert.equal(translate({ ...base, text: '@courier_test_bot_2', entities: [{ type: 'mention', offset: 0, length: 19 }] }, BOT).mentionsMe, false);
   const e = translate({ ...base, text: 'new', edit_date: 20, edited: true }, BOT);
-  assert.deepEqual([e.type, e.target], ['edit', '1:1']);
+  assert.deepEqual([e.type, e.target], ['edit', 'p:1']);
 });
 
 test('setup: the token is checked, kept private and never shown', async () => {

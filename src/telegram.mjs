@@ -91,7 +91,9 @@ const MEDIA = {
 /** What somebody sent and has no text the courier knows. Anything outside these lists is a service notice, which is nobody's words. */
 const NO_TEXT = ['location', 'venue', 'contact', 'poll', 'dice', 'story', 'paid_media', 'live_photo', 'checklist', 'rich_message', 'game', 'invoice'];
 
-const idOf = (msg) => `${msg.chat.id}:${msg.message_id}`;
+/** Id of a message. In private the chat is the person's own number, which must not reach receipts: `p` is enough, since the bot numbers all of them together. */
+const idIn = (chat, id) => `${String(chat).startsWith('-') ? chat : 'p'}:${id}`;
+const idOf = (msg) => idIn(msg.chat.id, msg.message_id);
 const numberOf = (jid) => (/^[1-9]\d*$/.test(jid ?? '') ? jid : null);
 
 /** Text with each mention as `@<user id>`: whoever delivers it swaps the id for the alias. `/ask@this_bot` counts as a mention of the bot. */
@@ -168,6 +170,9 @@ export class Telegram {
   addresses() { return { canonical: (n) => n, matches: (seen, registered) => !!seen && seen === registered, refresh: async () => {} }; }
 
   translate(msg) { return translate(msg, this.bot); }
+
+  /** The name the person chose to show. It proves nothing. */
+  publicName(msg) { return [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '); }
 
   pack(msg) { return JSON.stringify(msg); }
 
@@ -344,7 +349,7 @@ export class Telegram {
     const timeout = file ? Math.min(2 * 60_000 + fs.statSync(file.path).size / 50, 30 * 60_000) : 60_000;
     try {
       const sent = await this.api.call(method, all, { file, timeout });
-      this.handlers.confirm(id, 'confirmed', `${jid}:${sent.message_id}`);
+      this.handlers.confirm(id, 'confirmed', idIn(jid, sent.message_id));
       return 'confirmed';
     } catch (e) {
       if (!(e instanceof EngineError)) throw new EngineError(`send_${e?.code ?? 'failed'}`);

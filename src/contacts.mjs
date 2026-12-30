@@ -46,6 +46,19 @@ export const MAIN_ACCOUNT = 'whatsapp';
 /** A Telegram user id, as text; null for anything else. It is the number the server gives, never the @username, which can change hands. */
 export const cleanUserId = (raw) => (['string', 'number'].includes(typeof raw) && /^[1-9]\d{0,15}$/.test(String(raw)) ? String(raw) : null);
 
+/** An alias the courier makes for a guest. Nobody registered may have one. */
+export const isGuest = (alias) => typeof alias === 'string' && /^guest-[0-9a-f]{12}$/.test(alias);
+
+/**
+ * Whether an account talks to people who are not registered, `"guests": { "enabled": true, "messages_per_day": 30, "people_per_day": 20 }`:
+ * `{ messages, people }`, or null. Only `true`, spelled like that, turns it on. For the main account it goes at the top of the file.
+ */
+function guestsOf(x) {
+  if (!isObject(x?.guests) || x.guests.enabled !== true) return null;
+  const limit = (v, fallback) => (Number.isFinite(v) ? Math.min(1000, Math.max(0, Math.floor(v))) : fallback);
+  return { messages: limit(x.guests.messages_per_day, 30), people: limit(x.guests.people_per_day, 20) };
+}
+
 /** The owner's alias: `owner_alias`, or `owner`. */
 export const ownerAlias = (c) => (isAlias(c?.owner_alias) ? c.owner_alias : DEFAULT_OWNER);
 
@@ -69,19 +82,19 @@ function accountsIn(c) {
   const accounts = [];
   const errors = [];
   const main = numbersOf(c);
-  if (main.notifyTo) accounts.push({ alias: MAIN_ACCOUNT, network: 'whatsapp', contacts: main });
+  if (main.notifyTo) accounts.push({ alias: MAIN_ACCOUNT, network: 'whatsapp', contacts: main, guests: guestsOf(c) });
   for (const [alias, x] of Object.entries(isObject(c.accounts) ? c.accounts : {})) {
     const error = (reason) => errors.push({ alias: isAlias(alias) ? `(account ${alias})` : '(invalid account alias)', reason });
-    if (!isAlias(alias) || [MAIN_ACCOUNT, DEFAULT_OWNER, ownerAlias(c)].includes(alias)) { error('alias'); continue; }
+    if (!isAlias(alias) || isGuest(alias) || [MAIN_ACCOUNT, DEFAULT_OWNER, ownerAlias(c)].includes(alias)) { error('alias'); continue; }
     if (x?.type === 'telegram') {
       const owner = cleanUserId(x.owner_id);
       if (x.owner_id !== undefined && !owner) { error('owner_id'); continue; }
-      accounts.push({ alias, network: 'telegram', contacts: { notifyTo: owner, sendFrom: null } });
+      accounts.push({ alias, network: 'telegram', contacts: { notifyTo: owner, sendFrom: null }, guests: guestsOf(x) });
     } else if (x?.type === 'whatsapp') {
       const contacts = { notifyTo: cleanNumber(x.notify_to ?? c.notify_to), sendFrom: cleanNumber(x.send_from) };
       if (!contacts.notifyTo || !contacts.sendFrom || sameNumber(contacts.notifyTo, contacts.sendFrom)) { error('send_from or notify_to'); continue; }
       if (accounts.some((a) => sameNumber(contacts.sendFrom, a.contacts.sendFrom))) { error('send_from (another account already has it)'); continue; }
-      accounts.push({ alias, network: 'whatsapp', contacts });
+      accounts.push({ alias, network: 'whatsapp', contacts, guests: guestsOf(x) });
     } else error('type');
   }
   if (c.default_account !== undefined && !accounts.some((a) => a.alias === c.default_account)) errors.push({ alias: '(default_account)', reason: 'default_account' });
@@ -126,7 +139,7 @@ export function readContacts(file, account = MAIN_ACCOUNT) {
 }
 
 /**
- * What one account needs from the file: `{ contacts, owner, conversations, errors, account, elsewhere }`, or `{ reason }` when it cannot serve
+ * What one account needs from the file: `{ contacts, guests, owner, conversations, errors, account, elsewhere }`, or `{ reason }` when it cannot serve
  * as the list of who may talk. Without a list there is no way to know what to discard, so "it did not open" must never become "nobody".
  * `elsewhere`: targets that belong to the other accounts. Without `alias`: the main account or, if there is none, the primary one.
  */
@@ -139,7 +152,7 @@ export function readList(file, alias = null) {
   const account = alias ? all.accounts.find((a) => a.alias === alias) : all.accounts.find((a) => a.alias === MAIN_ACCOUNT) ?? all.accounts.find((a) => a.primary);
   if (!account) return { reason: 'account_missing' };
   return {
-    contacts: account.contacts, owner: all.owner, conversations: account.conversations,
+    contacts: account.contacts, guests: account.guests, owner: all.owner, conversations: account.conversations,
     // An error that belongs to no account is told by the primary one, once.
     errors: [...(account.primary ? all.errors : []), ...account.errors],
     account: { alias: account.alias, network: account.network, primary: account.primary, names: account.names },
@@ -182,7 +195,7 @@ export function conversationsOf(c, account = { alias: MAIN_ACCOUNT, network: 'wh
       if (account.primary && !known.includes(mine)) error('account');
       continue;
     }
-    if (!isAlias(alias) || ownerOnly.includes(alias) || Object.hasOwn(c.accounts ?? {}, alias)) { error('alias'); continue; }
+    if (!isAlias(alias) || isGuest(alias) || ownerOnly.includes(alias) || Object.hasOwn(c.accounts ?? {}, alias)) { error('alias'); continue; }
     if (typeof x?.project !== 'string' || !x.project.trim()) { error('project'); continue; }
     const label = typeof x.name === 'string' ? x.name.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().slice(0, 100) : '';
     const base = { alias, type: x.type, project: x.project.replace(/\s+/g, ' ').trim().slice(0, 60), ...(label ? { label } : {}) };

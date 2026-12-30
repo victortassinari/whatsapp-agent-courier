@@ -80,7 +80,7 @@ export class Hub {
       conversations: list.flatMap(([alias, s]) => s.conversations.map((x) => (alias === MAIN_ACCOUNT ? x : { ...x, account: alias }))),
       accounts: list.map(([alias, s]) => ({
         alias, network: s.network, primary: alias === this.primary, names: s.names, heartbeat: s.heartbeat, connection: s.connection, everConnected: s.everConnected, paired: s.paired,
-        sentToday: s.sentToday, lastSent: s.lastSent, problem: s.problem,
+        sentToday: s.sentToday, lastSent: s.lastSent, problem: s.problem, guests: s.guests,
       })),
     });
   }

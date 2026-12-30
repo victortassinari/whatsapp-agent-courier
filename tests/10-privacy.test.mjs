@@ -85,7 +85,7 @@ test('no file in the repository has personal data', () => {
 test('nothing from the data folder is versioned', () => {
   if (!git('rev-parse', '--git-dir')) return;
   const fromFolder = ['contacts.json', 'config.json', 'code.json', 'pairing.json', 'state.json', 'diagnosis.json', 'seen.json', 'counter.json',
-    'groups.json', 'group-created.json', 'quotes.json', 'link.json', 'linked.json', 'bot.json', 'accounts/work/session/login.db', 'courier.log', 'stopped-by-owner', 'session/login.db', 'outbox/x.json', 'replies/x.json', 'receipts/x.json',
+    'groups.json', 'group-created.json', 'quotes.json', 'guests.json', 'guest-replies/x.json', 'link.json', 'linked.json', 'bot.json', 'accounts/work/session/login.db', 'courier.log', 'stopped-by-owner', 'session/login.db', 'outbox/x.json', 'replies/x.json', 'receipts/x.json',
     'received/x.jpg', 'attachments/x.jpg', 'incoming/x.json', 'read/x.json', 'transcribe/x.json', 'listeners/x.json',
     '.whatsapp-agent-courier/contacts.json', 'contatos.json', 'estado.json', 'pareamento.json', 'sessao/login.db',
     '.carteiro-whatsapp/contatos.json', '.aviso-whatsapp/contatos.json', '.env',
