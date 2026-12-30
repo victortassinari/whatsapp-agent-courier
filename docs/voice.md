@@ -1,9 +1,9 @@
 # Voice replies
 
-Optional, and off until you add a key. With it, the agent uses `speak` to send a WhatsApp voice message, with a computer-generated voice from
+Optional, and off until you add a key. With it, the agent uses `speak` to send a voice message on WhatsApp or Telegram, with a computer-generated voice from
 [ElevenLabs](https://elevenlabs.io), in two cases: the person asks for audio, or the conversation is in `replyWithVoice`.
 
-> **The spoken text goes to ElevenLabs, an outside service.** It is the only part of the courier that sends your text anywhere besides WhatsApp. Never
+> **The spoken text goes to ElevenLabs, an outside service.** It is the only part of the courier that sends your text anywhere besides WhatsApp and Telegram. Never
 > speak a password, CPF, account number, client data or other personal data. The secret filter counts here for every conversation, yours included, even
 > with `filterOwnerSecrets: false`, but it only recognizes known formats.
 

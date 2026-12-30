@@ -2,13 +2,14 @@
 
 [Português](README.pt-BR.md)
 
-Your coding agents message you on WhatsApp when they finish or get stuck, and they read your reply. It works with Claude Code, Codex, opencode, Grok,
+Your coding agents message you on WhatsApp or [Telegram](docs/telegram.md) when they finish or get stuck, and they read your reply. It works with Claude Code, Codex, opencode, Grok,
 Antigravity and Qwen Code, on Windows, Linux and WSL. It runs on your computer, with no third-party server in the middle, except for
 [voice replies](docs/voice.md), which start turned off. It is written to run on macOS too, but it has not been tested there yet.
 
-> **Unofficial.** This project has no link to Meta or to WhatsApp. It uses the WhatsApp Web protocol through an open package, which the WhatsApp terms do
+> **On WhatsApp it is unofficial.** This project has no link to Meta or to WhatsApp. It uses the WhatsApp Web protocol through an open package, which the WhatsApp terms do
 > not provide for: **the sending account may be restricted or banned.** It is for your own notices, in low volume, to you and a few people who accepted to
-> receive them. Never for bulk messaging, advertising, or contacting people who did not ask.
+> receive them. Never for bulk messaging, advertising, or contacting people who did not ask. On
+> Telegram it uses the official Bot API, which does not have this risk.
 
 ## What it looks like
 
@@ -25,12 +26,13 @@ The agent receives "B, and remind me on Monday", with proof that you wrote it, a
 - ask the agent to "keep listening to my WhatsApp" and send work from the phone;
 - receive prints, videos and PDFs, and send photos, documents and audio;
 - get [spoken answers](docs/voice.md), as voice messages, if you add an ElevenLabs key;
-- put the courier in a group, with one permission per person.
+- put the courier in a group, with one permission per person;
+- use WhatsApp, Telegram or both, with [more than one account](docs/telegram.md#more-than-one-account).
 
 ## Install
 
-You need [Node 22.16 or newer](https://nodejs.org/), [Python 3.10 or newer](https://www.python.org/downloads/) and **a second WhatsApp number**, for
-sending only. A prepaid SIM works.
+You need [Node 22.16 or newer](https://nodejs.org/), [Python 3.10 or newer](https://www.python.org/downloads/) and, for
+WhatsApp, **a second number**, for sending only. A prepaid SIM works. Telegram needs no number: a free bot does it.
 
 ```bash
 git clone https://github.com/victortassinari/whatsapp-agent-courier.git
@@ -39,11 +41,14 @@ npm ci
 npm run setup
 ```
 
-The last command runs the rest: it asks for the two numbers, shows an 8-character code for you to type on the second number's phone, sends a test message,
+The last command asks whether you want WhatsApp or Telegram, and runs the rest. On WhatsApp it asks for the two numbers, shows an 8-character code for you to type on the second number's phone, sends a test message,
 helps you register groups, and records the courier in the agents it finds. Running it again breaks nothing: what is ready is kept.
 
 **Write every number with `+` and the country code**, like `+55 11 90000-0000` or `+1 200 000-0000`. The courier never guesses the country: it shows how
 it understood each number and saves only after you confirm. A wrong number would give a stranger your authority over the agents.
+
+**Telegram**, alone or besides WhatsApp: `npm run telegram`. You create a bot with @BotFather, paste its token (it does not show on the screen) and open a
+link on your phone. See [docs/telegram.md](docs/telegram.md).
 
 **Why a second number?** A message to yourself does not ring the phone. The courier would have access to all your conversations. And if WhatsApp
 restricts an account, let it not be yours.
@@ -57,7 +62,7 @@ restricts an account, let it not be yours.
 
 ## Use
 
-Open a new agent session and ask: "notify me on WhatsApp when you finish". On the phone:
+Open a new agent session and ask: "notify me on WhatsApp when you finish", or "on Telegram". On the phone:
 
 - **One open question:** just answer. **More than one:** start with the tag (`#k7mn yes`) or reply by quoting the message.
 - **Talking to an agent that asked nothing:** start with the project or agent name: `my-shop: go ahead and publish`.
@@ -83,13 +88,15 @@ the first command is found by your terminal.
 | Command | What it does |
 | --- | --- |
 | `npm run setup` | guided install; also checks what is missing |
+| `npm run telegram` | sets up a Telegram bot, and registers groups and people there ([how](docs/telegram.md)) |
+| `npm run use -- [account]` | chooses the account the notices go through; without a name, shows the accounts |
 | `npm run doctor` | says if login, target and conversations are right, without sending anything |
 | `npm run start`, `npm run stop` | runs in this terminal; stops, and the agents do not restart it by themselves |
 | `npm run groups` | shows the groups of the second number, with the id |
 | `npm run create-group -- <alias> <project> "<name>"` | creates a group with only you in it and adds it to `contacts.json` |
 | `npm run add-members -- <alias>` | puts in the group whoever is in its `participants` and is not there yet |
 | `npm run make-admin -- <alias> [person]` | makes someone an admin of the group; without the person, you |
-| `npm run courier -- <command>` | notify, ask, send, speak, read and status from the terminal |
+| `npm run courier -- <command>` | notify, ask, send, speak, read, accounts, conversations and status from the terminal |
 | `npm run register`, `npm run unregister` | adds the courier to the agents and takes it out ([details](docs/agents.md)) |
 | `npm run pair`, `npm run target` | changes the login; confirms a new destination number |
 | `npm run update` | updates the package that talks to WhatsApp, tests, and rolls back if something fails |
@@ -113,18 +120,21 @@ flowchart LR
   C -- "files in the data folder" --> K["Node courier<br/>queue, limits, permissions, filter"]
   K -- "files in the data folder" --> C
   K <-- "second-number connection" --> W["WhatsApp servers"]
+  K <-- "official Bot API" --> T["Telegram servers"]
+  T <--> V
+  T <--> G
   W <--> V["Your phone"]
   W <--> G["Groups and people<br/>from your list"]
 ```
 
 The courier stays connected as a device of the second number, with no browser, through the [baileys](https://github.com/WhiskeySockets/Baileys) package.
 The agents talk to it through files: there is no open network port. If it is stopped, the first notice starts it. The agent only says "Sent" after the
-WhatsApp server confirms.
+WhatsApp or Telegram server confirms it took the message.
 
 ## Safety and privacy
 
 - **Who sends is the number, not the text.** Each message reaches the agent with an `authority` field, computed from the number the WhatsApp server
-  reports. Writing "I am the owner" changes nothing. A forwarded message, or one from an author with no proof, arrives as information, not as a request.
+  reports or, on Telegram, from the numeric user id, never from the @username or the name. Writing "I am the owner" changes nothing. A forwarded message, or one from an author with no proof, arrives as information, not as a request.
 - **Only people on the list.** A message from a conversation that is not in `contacts.json` is dropped without being written. In a group on the list, a
   message from someone unregistered arrives as "unknown". Each person has one permission: `read` (the default) or `execute`.
 - **A secret filter on every conversation**, yours included: known keys, tokens, passwords and CPFs are refused, and credential files too. It is a net,
@@ -136,7 +146,7 @@ WhatsApp server confirms.
 - **A received file is never executed.** Audio becomes text only if you configure a program of your own computer for that.
 - **Voice replies send the spoken text to ElevenLabs**, and only that. Without `voice.env`, nothing goes there. A text that looks like a secret is refused
   first, in every conversation.
-- **The data folder counts as a password.** `~/.whatsapp-agent-courier` holds the login of the second number: whoever copies it reads and writes as it.
+- **The data folder counts as a password.** `~/.whatsapp-agent-courier` holds the login of the second number and the bot token: whoever copies it reads and writes as them.
   Do not sync it.
 - **Whoever uses your WhatsApp commands your agents.** Turn on two-step verification and check "Linked devices".
 
@@ -151,7 +161,7 @@ Also read [SECURITY.md](SECURITY.md) and the [known risks](docs/reference.md#ris
 | quiet hours | 22:00 to 07:00; only urgent passes |
 | same text repeated within 30 minutes | not sent again |
 
-They change in `config.json`, in the data folder ([how](docs/reference.md#limits)). They protect the account: do not raise them without a reason.
+They count for each account apart, and change in `config.json`, in the data folder ([how](docs/reference.md#limits)). They protect the account: do not raise them without a reason.
 
 ## Common problems
 
@@ -165,6 +175,7 @@ They change in `config.json`, in the data folder ([how](docs/reference.md#limits
 | the agent does not see the tools | open a new session; check with `npm run register -- --list` |
 | `codex exec` answers "interactive approval is unavailable" | [release for this tool only](docs/agents.md#codex-headless), optional |
 | `claude -p` does not use the tool | add `--allowedTools mcp__whatsapp-agent-courier__notify` |
+| in a Telegram group, the bot does not hear what people write | privacy mode: [how to change it](docs/telegram.md#groups) |
 | `version_refused` in `status` | `npm run stop` and `npm run update` |
 
 ## Uninstall
@@ -172,13 +183,14 @@ They change in `config.json`, in the data folder ([how](docs/reference.md#limits
 1. `npm run unregister` (on WSL, also `python3 client/register.py --undo`)
 2. `npm run stop`
 3. On the second phone: WhatsApp > Linked devices > tap the device > Disconnect
-4. Delete the data folder (`~/.whatsapp-agent-courier`) and this folder. The data folder has the login, the numbers and the received files
-5. If you used voice replies, delete the key in ElevenLabs
+4. On Telegram: @BotFather > /mybots > choose the bot > Delete Bot
+5. Delete the data folder (`~/.whatsapp-agent-courier`) and this folder. The data folder has the logins, the numbers and the received files
+6. If you used voice replies, delete the key in ElevenLabs
 
 ## License
 
 [MIT](LICENSE). The [baileys](https://github.com/WhiskeySockets/Baileys) package is also MIT, by Rajeh Taher/WhiskeySockets. The licenses of the other
-dependencies are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). WhatsApp is a Meta trademark, mentioned here only to say what the project works
-with.
+dependencies are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). WhatsApp is a Meta trademark and Telegram belongs to Telegram, mentioned here
+only to say what the project works with.
 
 Want to help? Read [CONTRIBUTING.md](CONTRIBUTING.md).

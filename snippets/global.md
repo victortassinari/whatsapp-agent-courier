@@ -1,4 +1,4 @@
-## Talk to me on WhatsApp
+## Talk to me on WhatsApp or Telegram
 
 When I am not at the screen, talk to me through the `whatsapp-agent-courier` MCP:
 

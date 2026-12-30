@@ -2,6 +2,9 @@
   "send_from": "+5511933333333",
   "notify_to": "+5511900000000",
   "owner_alias": "rita",
+  "accounts": {
+    "telegram": { "type": "telegram", "owner_id": 1000000000 }
+  },
   "conversations": {
     "team": {
       "type": "group",
@@ -19,6 +22,16 @@
       "number": "+5511911111111",
       "project": "my-shop",
       "permission": "read"
+    },
+    "support": {
+      "account": "telegram",
+      "type": "group",
+      "name": "Support on Telegram",
+      "id": "-1000000000",
+      "project": "my-shop",
+      "participants": [
+        { "alias": "ana", "user_id": 1100000000, "permission": "read" }
+      ]
     }
   }
 }

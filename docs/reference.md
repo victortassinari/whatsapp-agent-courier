@@ -5,6 +5,8 @@ agents and pass `--dir <path>` to the courier.
 
 ## Messages
 
+To set up Telegram, or one more account, see [Telegram, and more than one account](telegram.md).
+
 The answer to a question goes to the agent that asked it. With `--plain` (the `plain` field in `notify`) only the text goes, without the first line, ready
 to copy and paste; only in the owner's conversation. Quoting that message sends the answer to the agent that wrote it.
 
@@ -15,6 +17,9 @@ my-shop: go ahead with the PR
 codex: stop what you are doing
 ```
 
+With `--reply-to <id>` (`reply_to` in the MCP), the message quotes the received one with that `id`, and goes to the conversation and the account it came from,
+without `--to`. If the message is too old to quote, it goes without the quote, and the answer says so.
+
 What does not say who it is for, or fits more than one, lands in the **inbox**: it shows in everyone's `read`, unless a session is listening to the inbox.
 
 When sending started and could not be confirmed, the agent says that **nobody knows if it went out**: look at the phone before asking for a repeat.
@@ -23,12 +28,15 @@ Each received message is one JSON line:
 
 | Field | What it is |
 | --- | --- |
+| `id` | goes in `--reply-to` |
+| `account`, `channel` | the alias of the account it came through, and `whatsapp` or `telegram` |
 | `authority` | `owner`, `execute`, `read` or null. The only thing that says what the agent may do |
 | `note` | the limit explanation, for the agent |
 | `conversation`, `from`, `role`, `permission` | where it came from and who wrote it, by alias |
 | `text`, `time`, `question`, `attachments` | the content, the question it answers, and the file paths |
 | `written` | when the person wrote, if the message waited more than 2 minutes |
 | `reply_with`, `how_to_reply` | `voice` or `text`, from `replyWithVoice`; and, for voice, what the agent should do. See [voice replies](voice.md) |
+| `for` | only with `listen --account`: the agent and project it is for, or null |
 | `mentioned`, `edited`, `forwarded` | someone mentioned the courier; replaces what was said before; the words are from someone else |
 
 Edited the message? The new version arrives as another one, with `edited`. If WhatsApp does not let us prove who edited it, it arrives without authority:
@@ -41,6 +49,9 @@ python client/courier.py --agent "Claude Code" --project "my-shop" listen       
 python client/courier.py --agent "Claude Code" --project "my-shop" listen --once    # exits after the first
 python client/courier.py listen --inbox                                            # adds the ones that do not say who they are for
 ```
+
+`listen --account telegram` receives every message of that account, whoever it is for: it is for a program that hands them out by itself. It does not take
+messages from the other listeners, so do not keep both for the same work.
 
 On macOS, Linux and WSL the program is usually called `python3`: swap it in the examples. Do not listen through `npm run courier`: the listener would not
 notice that the agent closed.
@@ -59,6 +70,17 @@ If it restarts, it continues where it stopped. Only a drop at the moment of deli
 - The listener exits when the agent that opened it closes. Do not use `&` or `nohup`.
 - Exit 0: received. 1: the timeout passed. 2: there is already another listener, or the courier is not available.
 
+## For other programs
+
+```bash
+python client/courier.py accounts --json
+python client/courier.py conversations --json --account telegram   # without --account, all of them
+```
+
+`accounts` gives, for each one, `id`, `channel`, `label`, `state` (`connected`, `disconnected`, which recovers by itself, `needs_pairing` or `off`), `reason`,
+`default`, `problem` and `sent_today`. `conversations` gives `alias` (what goes in `--to`), `label`, `kind` (`group` or `person`), `account`, `projects` (`*` is
+any project) and `people`, each with `alias`, `role` and `permission`. Neither has a number or a token. New fields may appear; these stay.
+
 ## Groups and other people
 
 `npm run setup` registers them. By hand, they are entries in `conversations`, in `contacts.json`, as in
@@ -76,6 +98,7 @@ writes the entry in `contacts.json`. Add other people in `participants` and run 
 | `id` | the group's. The name, any participant can change it; `name` is only a reminder |
 | `project` | where the messages of the conversation go: the name of the folder the agent is in |
 | `number`, `notify_to`, `send_from` | with `+` and the country code, like `+55 11 90000-0000`. Without the `+` it is refused: the country is never guessed |
+| `account`, `accounts`, `owner_id`, `user_id` | for Telegram and other accounts: see [the example](telegram.md#more-than-one-account) |
 | `role` | `owner` only counts for the number in `notify_to` |
 | `permission` | `execute` or `read`. Without it, or written another way, it is `read` |
 
@@ -130,6 +153,8 @@ It is optional and the courier does not send the audio anywhere else. If the pro
 
 ## Limits
 
+The interval and the messages per day count for each account.
+
 Create `config.json` in the data folder with only what you want to change. It takes effect right away.
 
 ```json
@@ -163,6 +188,8 @@ Create `config.json` in the data folder with only what you want to change. It ta
 
 ## Login
 
+This is about WhatsApp. On Telegram the login is the bot token: `npm run telegram` changes it.
+
 It lives in `session/`, in a SQLite database, with a copy rebuilt every 15 minutes. If the database breaks, the copy is used on its own. An older login is
 never deleted: it stays beside it, under another name. A drop of the internet recovers on its own. The courier stops and notifies on the desktop when:
 
@@ -183,8 +210,9 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 
 ## Risks
 
-- **Unofficial program.** The sending account may be restricted or banned. That is why there is a second number, low volume, and an interval.
-- **Whoever has your WhatsApp commands the agents.** An unlocked phone, a forgotten linked device, or a cloned number count as you. Text that you copy
+- **Unofficial program, on WhatsApp.** The sending account may be restricted or banned. That is why there is a second number, low volume, and an interval.
+- **Whoever has the bot token** reads what is written to the bot and writes as it, but does not become the owner. Revoke it in @BotFather.
+- **Whoever has your WhatsApp or your Telegram commands the agents.** An unlocked phone, a forgotten linked device, or a cloned number count as you. Text that you copy
   and paste is also yours.
 - **Any program running as your user** can read the data folder and put a message in the queue.
 - **baileys and what it brings run as your user.** They are 51 packages, with pinned version and digest, and none of them runs a program when installed.
@@ -200,7 +228,9 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 | `src/start.mjs`, `node-version.mjs` | the entry of the `npm run` commands: checks Node before opening the rest |
 | `src/setup.mjs`, `src/courier.mjs` | guided install; start, stop, doctor and the other commands |
 | `src/programs.mjs`, `python.mjs` | find outside programs by full path, never by name in the current folder |
-| `src/service.mjs` | the cycle: queue, sending, and delivery of what arrives |
+| `src/hub.mjs` | all the accounts in one process: one service for each |
+| `src/service.mjs` | the cycle of one account: queue, sending, and delivery of what arrives |
+| `src/telegram.mjs`, `telegramsetup.mjs` | what talks to Telegram, with the same functions as the WhatsApp one; its setup |
 | `src/engine.mjs`, `package.mjs`, `session.mjs` | what talks to WhatsApp, and the login on disk |
 | `src/contacts.mjs`, `rules.mjs`, `secrets.mjs`, `attachments.mjs`, `locales.mjs` | numbers and permissions, limits, filters, files, and texts in `en` and `pt-BR` |
 | `src/migrate.mjs` | copies an old data folder to the new contract, without deleting the old one |
@@ -214,8 +244,12 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 
 | Where | Has numbers? | Has text? | Until |
 | --- | --- | --- | --- |
-| `contacts.json` | yes, the ones you registered | no | you delete it |
+| `contacts.json` | yes, the ones you registered, and Telegram ids | no | you delete it |
 | `session/` | yes: the account, `numbers.json` with the registered numbers, and the codes and numbers that WhatsApp reports | no | you delete it |
+| `session/bot.json` | no: the bot token, on a Telegram account | no | you delete it, and revoke the token |
+| `accounts/<alias>/` | each account besides the first WhatsApp, with the same files as here | as here | you delete it |
+| `quotes.json` | no: aliases and message ids; in a group, also the internal code or number of the author | no | the last 300 messages |
+| `link.json`, `linked.json` | no: the one-time code of `npm run telegram` | no | the code is used, or 15 minutes |
 | `incoming/` | yes, the address of who wrote, and the profile name | yes | the message being delivered; usually, seconds |
 | `incoming/*.damaged` | may have | may have | `keepDays` (14 days) |
 | `replies/`, `transcribe/` | no: aliases. Only what the person typed in the text or put in a file name | yes | `keepDays`; the wait for transcription, until it ends |

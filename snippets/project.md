@@ -1,4 +1,4 @@
-## WhatsApp notices
+## Notices on WhatsApp or Telegram
 
 - The task stopped and depends on a person, or something long is done: use `notify` of the `whatsapp-agent-courier` MCP, with the whole message in `text`.
   One message only, without reporting each step.

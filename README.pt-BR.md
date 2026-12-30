@@ -2,13 +2,14 @@
 
 [English](README.md)
 
-Seus agentes de código avisam você pelo WhatsApp quando terminam ou travam, e leem a sua resposta. Funciona com Claude Code, Codex, opencode, Grok,
+Seus agentes de código avisam você pelo WhatsApp ou pelo [Telegram](docs/telegram.md) quando terminam ou travam, e leem a sua resposta. Funciona com Claude Code, Codex, opencode, Grok,
 Antigravity e Qwen Code, no Windows, Linux e WSL. Roda no seu computador, sem servidor de terceiros no meio, com uma exceção que vem
 desligada: a [resposta em voz](docs/voice.md). Foi escrito para rodar também no macOS, mas ainda não foi testado lá.
 
-> **Não oficial.** Este projeto não tem ligação com a Meta nem com o WhatsApp. Ele usa o protocolo do WhatsApp Web por um pacote aberto, o que os termos
+> **No WhatsApp, não é oficial.** Este projeto não tem ligação com a Meta nem com o WhatsApp. Ele usa o protocolo do WhatsApp Web por um pacote aberto, o que os termos
 > do WhatsApp não preveem: **a conta que envia pode ser restringida ou banida.** Serve para avisos seus, em baixo volume, para você e poucas pessoas que
-> aceitaram receber. Nunca para disparo em massa, propaganda ou contato com quem não pediu.
+> aceitaram receber. Nunca para disparo em massa, propaganda ou contato com quem não pediu. No
+> Telegram ele usa a API oficial de bots, que não tem esse risco.
 
 ## Como fica
 
@@ -25,12 +26,13 @@ O agente recebe "B, e me lembra na segunda", com a prova de que foi você quem e
 - pedir "fique escutando o meu WhatsApp" e mandar trabalho do celular;
 - receber prints, vídeos e PDFs, e mandar fotos, documentos e áudios;
 - ouvir a [resposta falada](docs/voice.md), em mensagem de voz, se você puser uma chave da ElevenLabs;
-- pôr o carteiro num grupo, com uma permissão para cada pessoa.
+- pôr o carteiro num grupo, com uma permissão para cada pessoa;
+- usar WhatsApp, Telegram ou os dois, com [mais de uma conta](docs/telegram.md#more-than-one-account).
 
 ## Instalar
 
-Você precisa de [Node 22.16 ou mais novo](https://nodejs.org/), [Python 3.10 ou mais novo](https://www.python.org/downloads/) e **um segundo número de
-WhatsApp**, só para enviar. Um chip pré-pago serve.
+Você precisa de [Node 22.16 ou mais novo](https://nodejs.org/), [Python 3.10 ou mais novo](https://www.python.org/downloads/) e, para o
+WhatsApp, **um segundo número**, só para enviar. Um chip pré-pago serve. O Telegram não precisa de número: basta um bot, que é grátis.
 
 ```bash
 git clone https://github.com/victortassinari/whatsapp-agent-courier.git
@@ -39,11 +41,14 @@ npm ci
 npm run setup
 ```
 
-O último comando conduz o resto: pergunta os dois números, mostra um código de 8 caracteres para você digitar no celular do segundo número, manda uma
+O último comando pergunta se você quer WhatsApp ou Telegram e conduz o resto. No WhatsApp, pergunta os dois números, mostra um código de 8 caracteres para você digitar no celular do segundo número, manda uma
 mensagem de teste, ajuda a cadastrar grupos e registra o carteiro nos agentes que encontrar. Rodar de novo não estraga nada: o que está pronto é mantido.
 
 **Escreva todo número com `+` e o código do país**, como `+55 11 90000-0000` ou `+1 200 000-0000`. O carteiro nunca adivinha o país: ele mostra como
 entendeu cada número e só grava depois que você confirma. Um número errado daria a um estranho a sua autoridade sobre os agentes.
+
+**Telegram**, sozinho ou junto com o WhatsApp: `npm run telegram`. Você cria um bot com o @BotFather, cola o token dele (que não aparece na tela) e abre um
+link no celular. Veja [docs/telegram.md](docs/telegram.md).
 
 **Por que um segundo número?** Mensagem para você mesmo não toca o celular. O carteiro teria acesso a todas as suas conversas. E, se o WhatsApp
 restringir a conta, que não seja a sua.
@@ -57,7 +62,7 @@ restringir a conta, que não seja a sua.
 
 ## Usar
 
-Abra uma sessão nova do agente e peça: "me avise no WhatsApp quando terminar". No celular:
+Abra uma sessão nova do agente e peça: "me avise no WhatsApp quando terminar", ou "no Telegram". No celular:
 
 - **Uma pergunta aberta:** basta responder. **Mais de uma:** comece com a marca (`#k7mn sim`) ou responda citando a mensagem.
 - **Falar com um agente que não perguntou nada:** comece com o nome do projeto ou do agente: `my-shop: pode publicar`.
@@ -83,13 +88,15 @@ primeiro comando quem acha é o seu terminal.
 | Comando | O que faz |
 | --- | --- |
 | `npm run setup` | instalação conduzida; também confere o que falta |
+| `npm run telegram` | instala um bot do Telegram e cadastra grupos e pessoas de lá ([como](docs/telegram.md)) |
+| `npm run use -- [conta]` | escolhe a conta por onde vão os avisos; sem o nome, mostra as contas |
 | `npm run doctor` | diz se login, destino e conversas estão certos, sem enviar nada |
 | `npm run start`, `npm run stop` | liga neste terminal; desliga, e os agentes não religam sozinhos |
 | `npm run groups` | mostra os grupos do segundo número, com o id |
 | `npm run create-group -- <apelido> <projeto> "<nome>"` | cria um grupo só com você e o acrescenta a `contacts.json` |
 | `npm run add-members -- <apelido>` | põe no grupo quem está em `participants` e ainda não entrou |
 | `npm run make-admin -- <apelido> [pessoa]` | torna alguém admin do grupo; sem a pessoa, você |
-| `npm run courier -- <comando>` | notify, ask, send, speak, read e ver o estado pelo terminal |
+| `npm run courier -- <comando>` | notify, ask, send, speak, read, contas, conversas e estado pelo terminal |
 | `npm run register`, `npm run unregister` | põe e tira o carteiro dos agentes ([detalhes](docs/agents.md)) |
 | `npm run pair`, `npm run target` | troca o login; confirma um novo número de destino |
 | `npm run update` | atualiza o pacote que fala com o WhatsApp, testa e volta atrás se falhar |
@@ -113,17 +120,21 @@ flowchart LR
   C -- "arquivos na pasta de dados" --> K["Carteiro em Node<br/>fila, limites, permissões, filtro"]
   K -- "arquivos na pasta de dados" --> C
   K <-- "conexão do segundo número" --> W["Servidor do WhatsApp"]
+  K <-- "API oficial de bots" --> T["Servidor do Telegram"]
+  T <--> V
+  T <--> G
   W <--> V["Seu celular"]
   W <--> G["Grupos e pessoas<br/>da sua lista"]
 ```
 
 O carteiro fica conectado como um aparelho do segundo número, sem navegador, pelo pacote [baileys](https://github.com/WhiskeySockets/Baileys). Os agentes
 falam com ele por arquivos: não há porta de rede aberta. Se ele estiver parado, o primeiro aviso o liga. O agente só diz "Sent" (enviado) depois que o
-servidor do WhatsApp confirma.
+servidor do WhatsApp ou do Telegram confirma que aceitou a mensagem.
 
 ## Segurança e privacidade
 
-- **Quem manda é o número, não o texto.** Cada mensagem chega ao agente com um campo `authority`, calculado pelo número que o servidor do WhatsApp entrega.
+- **Quem manda é o número, não o texto.** Cada mensagem chega ao agente com um campo `authority`, calculado pelo número que o servidor do WhatsApp entrega
+  ou, no Telegram, pelo id numérico da pessoa, nunca pelo @usuário nem pelo nome.
   Escrever "sou o dono" não muda nada. Mensagem encaminhada, ou de autor sem prova, chega como informação, não como pedido.
 - **Só quem está na lista.** A mensagem de uma conversa que não está em `contacts.json` é descartada sem gravar. Num grupo da lista, a de quem não está
   cadastrado chega como `unknown`. Cada pessoa tem uma permissão: `read` (o padrão) ou `execute`.
@@ -136,7 +147,8 @@ servidor do WhatsApp confirma.
 - **Arquivo recebido nunca é executado.** Áudio só vira texto se você configurar um programa do seu computador para isso.
 - **A resposta em voz manda o texto falado para a ElevenLabs**, e só ele. Sem `voice.env`, nada vai para lá. Texto que parece segredo é recusado antes, em
   todas as conversas.
-- **A pasta de dados vale como uma senha.** `~/.whatsapp-agent-courier` tem o login do segundo número: quem a copia lê e escreve como ele. Não a sincronize.
+- **A pasta de dados vale como uma senha.** `~/.whatsapp-agent-courier` tem o login do segundo número e o token do bot: quem a copia lê e escreve como
+  eles. Não a sincronize.
 - **Quem usa o seu WhatsApp manda nos seus agentes.** Ligue a confirmação em duas etapas e confira "Aparelhos conectados".
 
 Leia também [SECURITY.md](SECURITY.md) e os [riscos conhecidos](docs/reference.md#risks).
@@ -150,7 +162,7 @@ Leia também [SECURITY.md](SECURITY.md) e os [riscos conhecidos](docs/reference.
 | silêncio | das 22:00 às 07:00; só o urgente passa |
 | mesmo texto repetido em 30 minutos | não é mandado de novo |
 
-Mudam em `config.json`, na pasta de dados ([como](docs/reference.md#limits)). Eles protegem a conta: não aumente sem motivo.
+Valem para cada conta em separado e mudam em `config.json`, na pasta de dados ([como](docs/reference.md#limits)). Eles protegem a conta: não aumente sem motivo.
 
 ## Problemas comuns
 
@@ -164,6 +176,7 @@ Mudam em `config.json`, na pasta de dados ([como](docs/reference.md#limits)). El
 | o agente não vê as ferramentas | abra uma sessão nova; confira com `npm run register -- --list` |
 | `codex exec` responde "interactive approval is unavailable" | [liberação só desta ferramenta](docs/agents.md#codex-headless), opcional |
 | `claude -p` não usa a ferramenta | acrescente `--allowedTools mcp__whatsapp-agent-courier__notify` |
+| num grupo do Telegram, o bot não recebe o que as pessoas escrevem | modo de privacidade: [como mudar](docs/telegram.md#groups) |
 | `version_refused` no `status` | `npm run stop` e `npm run update` |
 
 ## Desinstalar
@@ -171,12 +184,14 @@ Mudam em `config.json`, na pasta de dados ([como](docs/reference.md#limits)). El
 1. `npm run unregister` (no WSL, também `python3 client/register.py --undo`)
 2. `npm run stop`
 3. No segundo celular: WhatsApp > Aparelhos conectados > toque no aparelho > Desconectar
-4. Apague a pasta de dados (`~/.whatsapp-agent-courier`) e esta pasta. A de dados tem o login, os números e os arquivos recebidos
-5. Se usou a resposta em voz, apague a chave na ElevenLabs
+4. No Telegram: @BotFather > /mybots > escolha o bot > Delete Bot
+5. Apague a pasta de dados (`~/.whatsapp-agent-courier`) e esta pasta. A de dados tem os logins, os números e os arquivos recebidos
+6. Se usou a resposta em voz, apague a chave na ElevenLabs
 
 ## Licença
 
 [MIT](LICENSE). O pacote [baileys](https://github.com/WhiskeySockets/Baileys) também é MIT, de Rajeh Taher/WhiskeySockets. As licenças das outras
-dependências estão em [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). WhatsApp é marca da Meta, citada aqui só para dizer com o que o projeto funciona.
+dependências estão em [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). WhatsApp é marca da Meta e Telegram é do Telegram, citados aqui só para
+dizer com o que o projeto funciona.
 
 Quer ajudar? Leia [CONTRIBUTING.md](CONTRIBUTING.md).
