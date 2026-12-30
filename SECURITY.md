@@ -5,7 +5,7 @@
 Do not open a public issue. Use **Security > Report a vulnerability** in this GitHub repository. Tell what happens and how to repeat it, with invented
 data: never send `contacts.json`, the `session` folder, a phone number, or a real message. Only the newest version gets fixes.
 
-What matters most is anything that lets: a message arrive with more authority than the registration gives; someone off the list be read; a number, text or
+What matters most is anything that lets: a message arrive with more authority than the registration gives; someone off the list be read (with guests off), or a guest get more than an answer; a number, text or
 login leak to logs, receipts or output; a bot token leave its file for anywhere besides Telegram; someone become the owner without the one-time code; the ElevenLabs key leave `voice.env` for anywhere besides ElevenLabs; a received file be executed; or the secret filter be skipped outside the configuration.
 
 ## What this project does not promise

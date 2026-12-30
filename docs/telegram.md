@@ -121,6 +121,34 @@ In `contacts.json` it is like this. Nothing changes in a file with a single What
 **To remove an account,** run `npm run stop`, delete it from `accounts` and delete its folder, `accounts/<alias>`, in the data folder. On Telegram, also use
 `/revoke` in @BotFather.
 
+## Guests: people who are not registered
+
+**Off by default, and no command turns it on.** With it on, anyone who finds the bot or the number can write to it in private and reach the agent that
+listens to the account. Before turning it on:
+
+- **A stranger will try to trick the agent.** They can ask for secrets or files, or pretend to be you. The courier marks their messages, but it does not
+  control what the agent does. Give guests only to an agent that has no access to anything private, and that can do little.
+- **Prefer Telegram, or a WhatsApp number only for this.** The WhatsApp side is not official: a number used for customer service may be banned, and you
+  lose the notices with it.
+- **It costs.** Each message is work for the agent.
+- What guests write is kept on your computer for `keepDays`. If they are customers, privacy laws may apply to you.
+
+It goes in the account, in `contacts.json`. For the first WhatsApp, it goes at the top of the file. It takes effect right away:
+
+```json
+{ "accounts": { "telegram": { "type": "telegram", "owner_id": 1000000000,
+  "guests": { "enabled": true, "messages_per_day": 30, "people_per_day": 20 } } } }
+```
+
+- `messages_per_day` is for each person; `people_per_day`, for the account. Beyond that, messages are dropped, and you get one notice a day.
+- Only in private. In a group, nothing changes.
+- Their messages come only in `listen --account`, never in `read`, in `listen` or in the MCP, and with `authority` `guest`. Nothing in the message changes that.
+- Each guest has an alias, like `guest-3f9a1c0b7d2e`: always the same for the same person, and it does not tell the number. `label` is the name the person
+  chose, which proves nothing.
+- A guest can only be **answered**, with `--reply-to` and a message of theirs from the last 24 hours. The secret filter and the other limits apply. If they wrote
+  within the last hour, the answer does not wait for the end of the quiet hours. It goes without the names of the agent and the project.
+- Files and audio are not downloaded: the agent only knows that one came.
+
 ## If the token leaks
 
 In @BotFather, `/revoke` creates another token and ends the old one. Run `npm run telegram` and paste the new one. The courier picks it up without

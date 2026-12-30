@@ -136,7 +136,8 @@ servidor do WhatsApp ou do Telegram confirma que aceitou a mensagem.
 - **Quem manda é o número, não o texto.** Cada mensagem chega ao agente com um campo `authority`, calculado pelo número que o servidor do WhatsApp entrega
   ou, no Telegram, pelo id numérico da pessoa, nunca pelo @usuário nem pelo nome.
   Escrever "sou o dono" não muda nada. Mensagem encaminhada, ou de autor sem prova, chega como informação, não como pedido.
-- **Só quem está na lista.** A mensagem de uma conversa que não está em `contacts.json` é descartada sem gravar. Num grupo da lista, a de quem não está
+- **Só quem está na lista.** A mensagem de uma conversa que não está em `contacts.json` é descartada sem gravar, a não ser que você ligue
+  os [convidados](docs/telegram.md#guests-people-who-are-not-registered), que vêm desligados. Num grupo da lista, a de quem não está
   cadastrado chega como `unknown`. Cada pessoa tem uma permissão: `read` (o padrão) ou `execute`.
 - **Filtro de segredos em todas as conversas**, inclusive a sua: chave, token, senha e CPF conhecidos são recusados, e arquivos de credencial também. É uma
   rede, não uma garantia: imagem, PDF e ZIP não são conferidos por dentro.

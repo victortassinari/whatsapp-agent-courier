@@ -135,7 +135,8 @@ WhatsApp or Telegram server confirms it took the message.
 
 - **Who sends is the number, not the text.** Each message reaches the agent with an `authority` field, computed from the number the WhatsApp server
   reports or, on Telegram, from the numeric user id, never from the @username or the name. Writing "I am the owner" changes nothing. A forwarded message, or one from an author with no proof, arrives as information, not as a request.
-- **Only people on the list.** A message from a conversation that is not in `contacts.json` is dropped without being written. In a group on the list, a
+- **Only people on the list.** A message from a conversation that is not in `contacts.json` is dropped without being written, unless you turn
+  on [guests](docs/telegram.md#guests-people-who-are-not-registered), which start off. In a group on the list, a
   message from someone unregistered arrives as "unknown". Each person has one permission: `read` (the default) or `execute`.
 - **A secret filter on every conversation**, yours included: known keys, tokens, passwords and CPFs are refused, and credential files too. It is a net,
   not a guarantee: images, PDFs and ZIPs are not checked inside.

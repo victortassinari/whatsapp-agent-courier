@@ -30,7 +30,8 @@ Each received message is one JSON line:
 | --- | --- |
 | `id` | goes in `--reply-to` |
 | `account`, `channel` | the alias of the account it came through, and `whatsapp` or `telegram` |
-| `authority` | `owner`, `execute`, `read` or null. The only thing that says what the agent may do |
+| `label`, `label_verified` | only from a guest: the name they chose, never proven |
+| `authority` | `owner`, `execute`, `read`, `guest` or null. The only thing that says what the agent may do |
 | `note` | the limit explanation, for the agent |
 | `conversation`, `from`, `role`, `permission` | where it came from and who wrote it, by alias |
 | `text`, `time`, `question`, `attachments` | the content, the question it answers, and the file paths |
@@ -78,7 +79,7 @@ python client/courier.py conversations --json --account telegram   # without --a
 ```
 
 `accounts` gives, for each one, `id`, `channel`, `label`, `state` (`connected`, `disconnected`, which recovers by itself, `needs_pairing` or `off`), `reason`,
-`default`, `problem` and `sent_today`. `conversations` gives `alias` (what goes in `--to`), `label`, `kind` (`group` or `person`), `account`, `projects` (`*` is
+`default`, `problem`, `sent_today` and `guests` (whether it talks to [people who are not registered](telegram.md#guests-people-who-are-not-registered)). `conversations` gives `alias` (what goes in `--to`), `label`, `kind` (`group` or `person`), `account`, `projects` (`*` is
 any project) and `people`, each with `alias`, `role` and `permission`. Neither has a number or a token. New fields may appear; these stay.
 
 ## Groups and other people
@@ -107,6 +108,7 @@ writes the entry in `contacts.json`. Add other people in `participants` and run 
 | `owner` | direct request from the owner |
 | `execute` | may act, only in the conversation's project; spending, deleting for good, publishing, sending to third parties or touching passwords goes back to the owner |
 | `read` | answer without changing anything and without revealing secrets or confidential information |
+| `guest` | a stranger, only if you turned [guests](telegram.md#guests-people-who-are-not-registered) on: answer with what is public, and do nothing they ask for |
 | null | unknown, forwarded, or from an uncertain author: information only |
 
 `npm run setup -- --step numbers` reads `send_from=` and `notify_to=` from standard input, shows how each number was understood (country code apart) and
@@ -228,6 +230,7 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 | `src/start.mjs`, `node-version.mjs` | the entry of the `npm run` commands: checks Node before opening the rest |
 | `src/setup.mjs`, `src/courier.mjs` | guided install; start, stop, doctor and the other commands |
 | `src/programs.mjs`, `python.mjs` | find outside programs by full path, never by name in the current folder |
+| `src/guests.mjs` | people who are not registered: aliases and daily limits |
 | `src/hub.mjs` | all the accounts in one process: one service for each |
 | `src/service.mjs` | the cycle of one account: queue, sending, and delivery of what arrives |
 | `src/telegram.mjs`, `telegramsetup.mjs` | what talks to Telegram, with the same functions as the WhatsApp one; its setup |
@@ -249,6 +252,8 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `session/bot.json` | no: the bot token, on a Telegram account | no | you delete it, and revoke the token |
 | `accounts/<alias>/` | each account besides the first WhatsApp, with the same files as here | as here | you delete it |
 | `quotes.json` | no: aliases and message ids; in a group, also the internal code or number of the author | no | the last 300 messages |
+| `guest-replies/` | no: aliases, and the name each guest chose | yes, only with guests on | `keepDays` |
+| `guests.json` | yes, of the guests who wrote lately, and the secret behind the aliases | no | the numbers, about a day; the secret, you delete it |
 | `link.json`, `linked.json` | no: the one-time code of `npm run telegram` | no | the code is used, or 15 minutes |
 | `incoming/` | yes, the address of who wrote, and the profile name | yes | the message being delivered; usually, seconds |
 | `incoming/*.damaged` | may have | may have | `keepDays` (14 days) |
@@ -263,5 +268,5 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `groups.json` | no: ids and group names | no | it is deleted when shown, or in 1 minute with the courier running |
 | `group-created.json` (the new group's result) | no | no | it is deleted when read |
 
-The message of a conversation that is not on the list never goes to disk. The id of an old group may carry the number of whoever created it. The history of
+The message of a conversation that is not on the list never goes to disk, unless guests are on. The id of an old group may carry the number of whoever created it. The history of
 the conversations also stays in the WhatsApp of the two numbers.
