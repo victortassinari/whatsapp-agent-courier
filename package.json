@@ -2,7 +2,7 @@
   "name": "whatsapp-agent-courier",
   "version": "1.0.0",
   "private": true,
-  "description": "Your code agents notify you on WhatsApp and read your reply. Unofficial, for your own use and at low volume.",
+  "description": "Your code agents notify you on WhatsApp or Telegram and read your reply. The WhatsApp side is unofficial, for your own use and at low volume.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -10,6 +10,8 @@
   },
   "scripts": {
     "setup": "node src/start.mjs setup",
+    "telegram": "node src/start.mjs telegram",
+    "use": "node src/start.mjs courier --use",
     "register": "node src/python.mjs client/register.py",
     "unregister": "node src/python.mjs client/register.py --undo",
     "courier": "node src/python.mjs client/courier.py",

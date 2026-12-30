@@ -13,6 +13,8 @@
  *   npm run setup -- --step groups         shows the groups the second number is in
  *   npm run setup -- --step conversation   registers a group or a person: JSON on standard input
  *
+ * The steps numbers, connect, wait and test take `--account <alias>`, for one more WhatsApp account. Telegram has its own: `npm run telegram`.
+ *
  * A number is never accepted as an argument, which appears in the process list, and is shown only when the person has to
  * confirm it before it is saved. Exit 0: done. 1: not done yet. 2: something missing.
  */
@@ -21,9 +23,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { defaultDir, paths, readJson, readOrFail } from './files.mjs';
+import { accountPaths, defaultDir, paths, readJson, readOrFail } from './files.mjs';
 import { stop, readStdin, groups, request as askCourier } from './courier.mjs';
-import { isAlias, DEFAULT_OWNER, saveConversation, readContacts, readList, cleanNumber, sameNumber, changeFile, numberForFile, splitCountry } from './contacts.mjs';
+import { isAlias, DEFAULT_OWNER, MAIN_ACCOUNT, readAccounts, saveAccount, saveConversation, readContacts, readList, cleanNumber, sameNumber, changeFile, numberForFile, splitCountry } from './contacts.mjs';
 import { findPython, ROOT, runPython } from './python.mjs';
 import { isAlive } from './lock.mjs';
 import { isNodeOk } from './node-version.mjs';
@@ -38,35 +40,46 @@ function nextOf(L, kind) {
   if (kind === 'numbers') return n.numbers(stepCommand('numbers'), CONFIRM);
   if (kind === 'connect') return n.connect(stepCommand('connect'));
   if (kind === 'wait') return n.wait(stepCommand('wait'));
+  if (kind === 'telegram') return 'npm run telegram';
   return n[kind];
 }
 
 // ---------------------------------------------------------------- status
 
 /** On WSL, with the repository on the Windows disk, the courier is the Windows one. */
-function wrongSide() {
+export function wrongSide() {
   if (process.platform !== 'linux' || !ROOT.startsWith('/mnt/')) return false;
   try { return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8')); } catch { return false; }
 }
 
 /** The state saved by the courier running now, or null if there is none. State from a process that already died does not count. */
-function runningNow(c) {
+export function runningNow(c, account = MAIN_ACCOUNT) {
   const pid = readJson(c.lock)?.pid;
   if (!pid || !isAlive(pid)) return null;
   const e = readJson(c.state);
-  return e?.pid === pid ? e : { pid };
+  if (e?.pid !== pid) return { pid };
+  // The fields at the top are the primary account's, which may be another one.
+  return e.accounts ? { pid, ...e.accounts.find((x) => x.alias === account) } : e;
 }
 
 /** What is already ready, without starting anything or showing a number. `missing`: the next step, or null. */
-export function setupStatus(c, { python = findPython() } = {}) {
-  const list = readList(c.contacts);
-  const numbers = !list.reason && !!readContacts(c.contacts).sendFrom;
-  const e = runningNow(c);
+export function setupStatus(c, { python = findPython(), account = MAIN_ACCOUNT } = {}) {
+  const own = accountPaths(c, account);
+  const accounts = readAccounts(c.contacts).accounts ?? [];
+  const others = accounts.filter((a) => a.alias !== account).map((a) => {
+    const now = runningNow(c, a.alias);
+    return { ...a, connected: now?.connection?.status === 'connected', linked: fs.existsSync(accountPaths(c, a.alias).pairing) };
+  });
+  // Only on Telegram: there are no WhatsApp numbers to ask for.
+  const without = account === MAIN_ACCOUNT && accounts.length > 0 && !accounts.some((a) => a.alias === account);
+  const list = readList(c.contacts, without ? null : account);
+  const numbers = !list.reason && !without && !!readContacts(c.contacts, account).sendFrom;
+  const e = runningNow(c, account);
   const connected = e?.connection?.status === 'connected';
-  const target = fs.existsSync(c.pairing);
+  const target = fs.existsSync(own.pairing);
   const ready = connected && target && !['target_changed', 'wrong_account', 'number_not_on_whatsapp'].includes(e.problem);
-  const missing = !isNodeOk() ? 'node' : !python ? 'python' : !numbers ? 'numbers' : fs.existsSync(c.code) && e ? 'wait' : !ready ? 'connect' : null;
-  return { node: isNodeOk(), python: python?.version ?? null, numbers, running: !!e, connected, target, problem: e?.problem ?? null, owner: list.owner ?? null, conversations: list.conversations?.map((x) => x.alias) ?? [], listErrors: list.errors ?? [], missing };
+  const missing = !isNodeOk() ? 'node' : !python ? 'python' : without ? (others.every((a) => a.connected && a.linked) ? null : 'telegram') : !numbers ? 'numbers' : fs.existsSync(own.code) && e ? 'wait' : !ready ? 'connect' : null;
+  return { others, without, node: isNodeOk(), python: python?.version ?? null, numbers, running: !!e, connected, target, problem: e?.problem ?? null, owner: list.owner ?? null, conversations: list.conversations?.map((x) => x.alias) ?? [], listErrors: list.errors ?? [], missing };
 }
 
 export function stepCheck({ dir, say = console.log } = {}) {
@@ -77,10 +90,10 @@ export function stepCheck({ dir, say = console.log } = {}) {
   const yesNo = (x) => (x ? K.ok : K.missing);
   say(K.node(yesNo(s.node)));
   say(K.python(s.python));
-  say(K.numbers(yesNo(s.numbers)));
+  if (!s.without) say(K.numbers(yesNo(s.numbers)));
   const state = s.connected ? K.courierStates.connected : s.running ? K.courierStates.running : K.courierStates.stopped;
-  say(K.courier(state));
-  say(K.target(yesNo(s.target), s.problem));
+  if (!s.without) { say(K.courier(state)); say(K.target(yesNo(s.target), s.problem)); }
+  for (const a of s.others) say(K.account(a.alias, a.network, a.connected, a.linked));
   say(K.owner(s.owner ?? DEFAULT_OWNER));
   say(K.conversations(s.conversations.join(', ') || K.none));
   for (const e of s.listErrors) say(K.listError(e.alias, e.reason));
@@ -115,7 +128,7 @@ const understood = (L, field, raw) => { const { country, rest } = splitCountry(c
  * Checks the numbers and, with `confirm`, saves them. Without it, says how each one was understood and saves nothing: a wrong country code
  * would give a stranger the owner's authority. Only changes what came in; the rest of the file stays. An error never repeats the number.
  */
-export function stepNumbers({ dir, input = '', confirm = false, say = console.log } = {}) {
+export function stepNumbers({ dir, account = MAIN_ACCOUNT, input = '', confirm = false, say = console.log } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
   const N = L.setup.numbers;
@@ -134,44 +147,47 @@ export function stepNumbers({ dir, input = '', confirm = false, say = console.lo
     if (!isAlias(data.owner_alias)) return no(N.aliasRule);
     fields.owner_alias = data.owner_alias;
   }
-  const written = readOrFail(c.contacts);
-  const before = readContacts(c.contacts);
+  const file = readOrFail(c.contacts);
+  const written = account === MAIN_ACCOUNT ? file : file?.accounts?.[account];
+  const before = readContacts(c.contacts, account);
+  const extra = account === MAIN_ACCOUNT ? '' : ` --account ${account}`;
+  if (extra && fields.owner_alias) return no(N.aliasOnMain);
   const [send, notify] = [cleanNumber(fields.send_from) ?? before.sendFrom, cleanNumber(fields.notify_to) ?? before.notifyTo];
   if (!send || !notify) { const field = !send ? 'send_from' : 'notify_to'; return no(written?.[field] ? N.notPhone(field) : N.missing(field)); }
   if (sameNumber(send, notify)) return no(N.sameNumber);
   const typed = ['send_from', 'notify_to'].filter((f) => fields[f]);
   if (typed.length && !confirm) {
     for (const f of typed) say(understood(L, f, fields[f]));
-    say(N.confirmFirst(`${stepCommand('numbers')} ${CONFIRM}`));
+    say(N.confirmFirst(`${stepCommand('numbers')}${extra} ${CONFIRM}`));
     return 1;
   }
-  if (Object.keys(fields).length && !changeFile(c.contacts, fields)) return no(N.writeError);
-  const { reason, errors } = readList(c.contacts);
+  if (Object.keys(fields).length && !(extra ? saveAccount(c.contacts, account, { type: 'whatsapp', ...fields }) : changeFile(c.contacts, fields))) return no(extra ? N.accountAlias(account) : N.writeError);
+  const { reason, errors } = readList(c.contacts, account);
   if (reason) { say(N.invalidContacts(reason)); return 2; }
   for (const e of errors) say(N.conversationError(e.alias, e.reason));
   // Whoever wrote the file by hand may have the country wrong: the code is said, never the number.
   if (!typed.length) say(N.countries(splitCountry(send).country, splitCountry(notify).country));
-  say(N.checked(c.contacts, stepCommand('connect')));
+  say(N.checked(c.contacts, stepCommand('connect') + extra));
   return 0;
 }
 
 // ---------------------------------------------------------------- connection
 
 /** Opens the courier detached from this terminal, to stay running afterwards, through the entry that checks Node. Tests replace the entry with one that has no network. */
-function openCourier(c, pair) {
+export function openCourier(c, options) {
   const fake = process.env.COURIER_ENTRY?.trim();
   const entry = fake ? [fake] : [path.join(ROOT, 'src', 'start.mjs'), 'courier'];
-  const child = spawn(process.execPath, [...entry, '--install', ...(pair ? ['--pair'] : []), '--dir', c.dir], { detached: true, stdio: 'ignore', windowsHide: true, cwd: ROOT });
+  const child = spawn(process.execPath, [...entry, ...options, '--dir', c.dir], { detached: true, stdio: 'ignore', windowsHide: true, cwd: ROOT });
   child.on('error', () => {});
   child.unref();
   return child;
 }
 
 /** Waits for `see` to return something, while the courier is alive. Returns null if the time is up or it stopped. */
-async function waitFor(c, seconds, see) {
+export async function waitFor(c, seconds, see, account = MAIN_ACCOUNT) {
   const start = Date.now();
   while (Date.now() - start < seconds * 1000) {
-    const e = runningNow(c);
+    const e = runningNow(c, account);
     const r = e && see(e);
     if (r) return r;
     // The first seconds are for the new process to take the lock.
@@ -189,58 +205,63 @@ const NEEDS_CODE = ['no_login', 'session_ended'];
  * Starts the courier. If there is already a login, only connects: the code is asked for only when there is no other way, because asking for a new one
  * sets the current login aside. Returns 0 with the code on screen, or already connected.
  */
-export async function stepConnect({ dir, say = console.log } = {}) {
+export async function stepConnect({ dir, account = MAIN_ACCOUNT, say = console.log } = {}) {
   const c = paths(dir);
+  const own = accountPaths(c, account);
+  const extra = account === MAIN_ACCOUNT ? '' : ` --account ${account}`;
+  const install = (...more) => openCourier(c, ['--install', ...more, ...(extra ? ['--account', account] : [])]);
+  const status = () => setupStatus(c, { python: {}, account });
   const L = localeFor(readJson(c.config));
   const C = L.setup.connect;
   if (wrongSide()) { say(C.wrongDisk); return 2; }
-  if (!setupStatus(c, { python: {} }).numbers) { say(C.missingNumbers(stepCommand('numbers'))); return 2; }
-  const now = runningNow(c);
-  const code = now && readJson(c.code)?.code;
-  if (code) { showCode(code, say, L); say(C.nextWait(stepCommand('wait'))); return 0; }
-  if (!setupStatus(c, { python: {} }).missing) { say(C.alreadyConnected); return 0; }
+  if (!status().numbers) { say(C.missingNumbers(stepCommand('numbers') + extra)); return 2; }
+  const now = runningNow(c, account);
+  const code = now && readJson(own.code)?.code;
+  if (code) { showCode(code, say, L); say(C.nextWait(stepCommand('wait') + extra)); return 0; }
+  if (!status().missing) { say(C.alreadyConnected); return 0; }
   if (now && await stop({ dir, final: false, say }) !== 0) return 1;
 
-  let pair = !fs.existsSync(path.join(c.session, 'login.db')) && !fs.existsSync(path.join(c.session, 'login.copy.db'));
+  let pair = !fs.existsSync(path.join(own.session, 'login.db')) && !fs.existsSync(path.join(own.session, 'login.copy.db'));
   if (!pair) {
     say(C.savedLogin);
-    openCourier(c, false);
-    const r = await waitFor(c, 90, (e) => (e.connection?.status === 'connected' ? 'connected' : NEEDS_CODE.includes(e.connection?.reason) ? 'code' : null));
-    if (r === 'connected') return stepWait({ dir, say, seconds: 60 });
+    install();
+    const r = await waitFor(c, 90, (e) => (e.connection?.status === 'connected' ? 'connected' : NEEDS_CODE.includes(e.connection?.reason) ? 'code' : null), account);
+    if (r === 'connected') return stepWait({ dir, account, say, seconds: 60 });
     if (r !== 'code') { say(C.loginNotWorked); return 1; }
     say(C.loginExpired);
     if (await stop({ dir, final: false, say }) !== 0) return 1;
     pair = true;
   }
-  openCourier(c, true);
-  const fresh = await waitFor(c, 90, () => readJson(c.code)?.code);
+  install('--pair');
+  const fresh = await waitFor(c, 90, () => readJson(own.code)?.code, account);
   if (!fresh) { say(C.noCode); return 1; }
   showCode(fresh, say, L);
-  say(C.nextWait(stepCommand('wait')));
+  say(C.nextWait(stepCommand('wait') + extra));
   return 0;
 }
 
 /** Waits for the connection and for the target to be saved. */
-export async function stepWait({ dir, say = console.log, seconds = 180 } = {}) {
+export async function stepWait({ dir, account = MAIN_ACCOUNT, say = console.log, seconds = 180 } = {}) {
   const c = paths(dir);
+  const extra = account === MAIN_ACCOUNT ? '' : ` --account ${account}`;
   const L = localeFor(readJson(c.config));
   const W = L.setup.wait;
   const r = await waitFor(c, seconds, (e) => {
     if (e.connection?.status !== 'connected') return null;
     if (W.refusals[e.problem]) return { refusal: W.refusals[e.problem] };
     return e.paired ? { ok: true } : null;
-  });
-  if (r?.ok) { say(W.connectedNext(stepCommand('test'))); return 0; }
-  if (r) { say(W.blocked(r.refusal, stepCommand('connect'))); return 1; }
-  say(runningNow(c) ? W.notConnected(stepCommand('wait')) : W.codeExpired(stepCommand('connect')));
+  }, account);
+  if (r?.ok) { say(W.connectedNext(stepCommand('test') + extra)); return 0; }
+  if (r) { say(W.blocked(r.refusal, stepCommand('connect') + extra)); return 1; }
+  say(runningNow(c, account) ? W.notConnected(stepCommand('wait') + extra) : W.codeExpired(stepCommand('connect') + extra));
   return 1;
 }
 
 /** Test message through the same path the agents use: proves Python, the queue and sending at once. */
-export function stepTest({ dir, say = console.log } = {}) {
+export function stepTest({ dir, account = null, say = console.log } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
-  const r = runPython('client/courier.py', ['--agent', L.setup.agentName, '--project', 'whatsapp-agent-courier', 'notify', '--urgent', L.setup.testMessage],
+  const r = runPython('client/courier.py', ['--agent', L.setup.agentName, '--project', 'whatsapp-agent-courier', 'notify', '--urgent', ...(account ? ['--to', account] : []), L.setup.testMessage],
     { env: { ...process.env, COURIER_DIR: c.dir }, encoding: 'utf8', timeout: 120_000 });
   if (!r) { say(L.setup.check.python(null)); say(L.setup.next.python); return 2; }
   say((r.stdout || r.stderr || L.setup.testTimeout).trim());
@@ -252,7 +273,7 @@ export function stepTest({ dir, say = console.log } = {}) {
 /** Fixes up a conversation written by a person or an agent: numbers in the file format and the owner already inside the group. */
 function tidyConversation(c, { alias, ...x }) {
   const number = (n) => { const l = cleanNumber(n); return l ? numberForFile(l) : n; };
-  const owner = readContacts(c.contacts).notifyTo;
+  const owner = readContacts(c.contacts, x.account).notifyTo;
   if (x.type === 'person') return { ...x, number: number(x.number), permission: x.permission ?? 'read' };
   if (x.type !== 'group') return x;
   const people = (Array.isArray(x.participants) ? x.participants : []).filter((p) => p && typeof p === 'object')
@@ -265,6 +286,9 @@ function tidyConversation(c, { alias, ...x }) {
 export function register(c, conversation) {
   const L = localeFor(readJson(c.config));
   const E = L.setup.conversation.errors;
+  const accounts = readAccounts(c.contacts).accounts ?? [];
+  // On Telegram a person is an id, which only a message from them gives: it is not something to type.
+  if (accounts.find((a) => a.alias === conversation.account)?.network === 'telegram') return E.telegram;
   const people = conversation.type === 'group' && Array.isArray(conversation.participants) ? conversation.participants : [conversation];
   if (['person', 'group'].includes(conversation.type) && people.some((p) => (conversation.type === 'person' || p) && !cleanNumber(p.number))) return E.phone;
   const result = saveConversation(c.contacts, conversation.alias, tidyConversation(c, conversation));
@@ -404,22 +428,25 @@ async function registerTalking({ c, a, say, yes, until, L }) {
 async function main(args) {
   const i = args.indexOf('--step');
   const p = args.indexOf('--dir');
+  const a = args.indexOf('--account');
+  const account = a >= 0 ? args[a + 1] : undefined;
+  const takesAccount = a < 0 || (isAlias(account) && ['numbers', 'connect', 'wait', 'test', 'groups'].includes(args[i + 1]));
   const dir = p >= 0 ? args[p + 1] : undefined;
   const L = localeFor(readJson(path.join(dir ?? defaultDir(), 'config.json')));
   const confirm = i >= 0 && args[i + 1] === 'numbers' && args.includes(CONFIRM);
   // Only what is known: a number written as an argument is refused, without being repeated.
-  if (args.some((x, n) => !(confirm && x === CONFIRM) && !(i >= 0 && (n === i || n === i + 1)) && !(p >= 0 && (n === p || n === p + 1)))) {
+  if (args.some((x, n) => !(confirm && x === CONFIRM) && !(i >= 0 && (n === i || n === i + 1)) && !(p >= 0 && (n === p || n === p + 1)) && !(a >= 0 && (n === a || n === a + 1))) || !takesAccount) {
     console.error(L.setup.talk.unknownArg);
     return 2;
   }
   if (i >= 0) {
     const name = args[i + 1];
     if (name === 'check') return stepCheck({ dir });
-    if (name === 'numbers') return stepNumbers({ dir, confirm, input: await readStdin(2000) });
-    if (name === 'connect') return stepConnect({ dir });
-    if (name === 'wait') return stepWait({ dir });
-    if (name === 'test') return stepTest({ dir });
-    if (name === 'groups') return groups({ dir });
+    if (name === 'numbers') return stepNumbers({ dir, account, confirm, input: await readStdin(2000) });
+    if (name === 'connect') return stepConnect({ dir, account });
+    if (name === 'wait') return stepWait({ dir, account });
+    if (name === 'test') return stepTest({ dir, account });
+    if (name === 'groups') return groups({ dir, account });
     if (name === 'conversation') return stepConversation({ dir, input: await readStdin(50_000) });
     console.error('Steps: check, numbers, connect, wait, test, groups, conversation.');
     return 2;
@@ -430,8 +457,15 @@ async function main(args) {
   // Ctrl+C and Ctrl+D in the middle of a question: exits without an ugly error, and nothing already done is lost.
   const closed = new Promise((_, reject) => { rl.on('close', () => reject(Object.assign(new Error('closed'), { code: 'closed' }))); });
   closed.catch(() => {});
+  const ask = (t) => Promise.race([rl.question(t), closed]);
   try {
-    return await talk({ dir, ask: (t) => Promise.race([rl.question(t), closed]) });
+    // From zero, the first thing is which of the two.
+    if (!fs.existsSync(path.join(dir ?? defaultDir(), 'contacts.json')) && /^t/i.test((await ask(L.setup.talk.whichNetwork)).trim())) {
+      rl.removeAllListeners('close');
+      rl.close();
+      return await (await import('./telegramsetup.mjs')).run({ dir });
+    }
+    return await talk({ dir, ask });
   } catch (e) {
     if (e.code !== 'closed') throw e;
     console.log(L.setup.talk.stoppedHereNoReturn);

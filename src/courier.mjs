@@ -11,25 +11,27 @@
  *   node src/courier.mjs --create-group <alias> <project> <name>   creates a group with only the owner and adds it to contacts.json
  *   node src/courier.mjs --add-members <alias>   puts in the group whoever is in its participants, in contacts.json
  *   node src/courier.mjs --make-admin <group> <person>   makes someone in the group an admin; without the person, the owner
+ *   node src/courier.mjs --use <account>   chooses the account that notices without a target go through; without a name, shows the accounts
  *   node src/courier.mjs --auto       used by clients when they find the courier stopped
  *   node src/courier.mjs --install [--pair]   used by `npm run setup`: starts, saves the target and, with --pair, asks for the code
+ *
+ * --pair, --target, --groups, --create-group and --install take --account <alias>, for an account other than the main one.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { paths, createLog, writeJson, readJson, readOrFail } from './files.mjs';
-import { saveTarget, readContacts, readList, cleanNumber } from './contacts.mjs';
-import { Engine } from './engine.mjs';
+import { accountPaths, paths, createLog, writeJson, readJson, readOrFail } from './files.mjs';
+import { MAIN_ACCOUNT, accountOfConversation, changeFile, saveTarget, readAccounts, readContacts, readList, cleanNumber } from './contacts.mjs';
+import { Hub } from './hub.mjs';
 import { notify } from './notify.mjs';
-import { Service } from './service.mjs';
 import { takeLock, isAlive } from './lock.mjs';
 import { locale, localeFor } from './locales.mjs';
 
 /**
- * Starts the courier. Tests pass the folder and a fake `package` that does not use the network. With `codeInFile`, the connection code also goes
+ * Starts the courier. Tests pass the folder, a fake `package` and the options of the Telegram channel, so nothing uses the network. With `codeInFile`, the connection code also goes
  * to `code.json`, from where the setup assistant reads it; the file disappears on connecting or stopping. Returns the exit code.
  */
-export async function start({ dir, package: pkg, notify: send = notify, say, auto = false, pair = false, saveTarget: save = false, codeInFile = false, step } = {}) {
+export async function start({ dir, account = MAIN_ACCOUNT, package: pkg, telegram, notify: send = notify, say, auto = false, pair = false, saveTarget: save = false, codeInFile = false, step } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
   const log = createLog(c.log);
@@ -41,23 +43,36 @@ export async function start({ dir, package: pkg, notify: send = notify, say, aut
     return 0;
   }
   if (!auto) fs.rmSync(c.stopped, { force: true });
-  for (const n of ['stop', 'doctor', 'groups', 'create-group', 'add-members', 'make-admin']) fs.rmSync(path.join(c.commands, n), { force: true });
-  fs.rmSync(c.code, { force: true });
+  const accounts = [...new Set([MAIN_ACCOUNT, account, ...accountsOf(c).map((a) => a.alias)])].map((alias) => accountPaths(c, alias));
+  for (const a of accounts) {
+    for (const n of ['stop', 'doctor', 'groups', 'create-group', 'add-members', 'make-admin']) fs.rmSync(path.join(a.commands, n), { force: true });
+    fs.rmSync(a.code, { force: true });
+  }
+  const { code } = accountPaths(c, account);
   log('started', { auto });
-  const onCode = codeInFile ? (code) => writeJson(c.code, { code, at: Date.now() }) : null;
-  const service = new Service({ c, engine: new Engine({ dir: c.session, log, package: pkg }), log, notify: send, say, pair, saveTarget: save, onCode });
+  const onCode = codeInFile ? (text) => writeJson(code, { code: text, at: Date.now() }) : null;
+  const hub = new Hub({ c, log, notify: send, say, package: pkg, telegram, step, account, pair, saveTarget: save, onCode });
   // Ctrl+C, closing the terminal and ending the process all go through the same clean exit.
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
-  const stop = () => service.stop();
+  const stop = () => hub.stop();
   for (const s of signals) process.on(s, stop);
   try {
-    return await service.run({ step });
+    return await hub.run();
   } finally {
     for (const s of signals) process.off(s, stop);
-    fs.rmSync(c.code, { force: true });
+    for (const a of accounts) fs.rmSync(a.code, { force: true });
     lock.release();
   }
 }
+
+/** The accounts in `contacts.json`; with a bad file, the main one, which is the one that says what is wrong. */
+const accountsOf = (c) => readAccounts(c.contacts).accounts ?? [{ alias: MAIN_ACCOUNT, network: 'whatsapp', primary: true }];
+
+/** The account a command is about: the one asked for, the main one or, without it, the primary one. Null if the one asked for does not exist. */
+const pickAccount = (c, alias) => {
+  const all = accountsOf(c);
+  return (alias ? all.find((a) => a.alias === alias) : all.find((a) => a.alias === MAIN_ACCOUNT) ?? all.find((a) => a.primary)) ?? null;
+};
 
 /** Asks for the stop through a file and waits for the process to exit on its own. Never kills anything. */
 export async function stop({ dir, final = true, say = console.log } = {}) {
@@ -117,37 +132,69 @@ export function readDiagnosis(d, L = locale('en')) {
   show(D.target, d.target === 'ok', d.target);
   for (const x of d.conversations) {
     show(D.conversation(x.alias), x.status === 'ok', x.status === 'group_no_access' ? D.groupNoAccess : x.status);
+    if (x.partial) lines.push(L.telegram.courier.hearsOnlyAddressed);
     if (x.missing.length) lines.push(D.missingFromGroup(x.missing.join(', ')));
   }
   lines.push(missing.length ? D.missing(missing.join(', ')) : D.allGood);
   return { lines, missing };
 }
 
-/** Asks the running courier for the diagnosis. Exits with 1 if something is missing. */
-export async function doctor({ dir } = {}) {
+/** Asks the running courier for the diagnosis of each account. Exits with 1 if something is missing in any. */
+export async function doctor({ dir, say = console.log } = {}) {
   const c = paths(dir);
-  const d = await request(c, 'doctor', c.diagnosis);
-  if (!d) return 2;
-  const { lines, missing } = readDiagnosis(d, localeFor(readJson(c.config)));
-  console.log(lines.join('\n'));
-  return missing.length ? 1 : 0;
+  const L = localeFor(readJson(c.config));
+  const accounts = accountsOf(c);
+  const answers = await Promise.all(accounts.map(({ alias }) => { const a = accountPaths(c, alias); return request(a, 'doctor', a.diagnosis); }));
+  let exit = 0;
+  accounts.forEach(({ alias, network, primary }, i) => {
+    if (accounts.length > 1) say(L.courier.accounts.heading(alias, network, primary));
+    if (!answers[i]) { exit = 2; return; }
+    const { lines, missing } = readDiagnosis(answers[i], network === 'telegram' ? { ...L, courier: { ...L.courier, diagnosis: { ...L.courier.diagnosis, ...L.telegram.diagnosis } } } : L);
+    say(lines.join('\n'));
+    if (missing.length && !exit) exit = 1;
+  });
+  return exit;
 }
 
 /** Shows the groups in the terminal, to copy the id into contacts.json. The answer carries group names: it is deleted right away. */
-export async function groups({ dir, say = console.log } = {}) {
+export async function groups({ dir, account, say = console.log } = {}) {
   const c = paths(dir);
-  const d = await request(c, 'groups', c.groups);
-  if (!d) return 2;
-  fs.rmSync(c.groups, { force: true });
   const L = localeFor(readJson(c.config));
+  const chosen = pickAccount(c, account);
+  if (!chosen) { say(L.courier.accounts.unknown(account)); return 2; }
+  if (chosen.network === 'telegram') { say(L.telegram.courier.noGroupList); return 1; }
+  const a = accountPaths(c, chosen.alias);
+  const d = await request(a, 'groups', a.groups);
+  if (!d) return 2;
+  fs.rmSync(a.groups, { force: true });
   if (!d.groups.length) say(L.courier.groupsNone);
   for (const g of d.groups) say(`${g.id}  ${g.name}${g.alias ? L.courier.groupsAlias(g.alias) : ''}`);
   return 0;
 }
 
-/** Creates a group with only the second number and the owner, and adds it to `contacts.json`. */
-export async function createGroup({ dir, alias, project, name, say = console.log } = {}) {
+/** Chooses the account of the notices without a target. Without a name, shows the accounts. It takes effect right away, without restarting. */
+export function use({ dir, account, say = console.log } = {}) {
   const c = paths(dir);
+  const A = localeFor(readJson(c.config)).courier.accounts;
+  const all = accountsOf(c);
+  if (account) {
+    if (!all.some((a) => a.alias === account)) { say(A.unknown(account)); return 2; }
+    if (!changeFile(c.contacts, { default_account: account })) { say(A.notSaved); return 2; }
+    say(A.using(account));
+    return 0;
+  }
+  for (const a of all) say(A.heading(a.alias, a.network, a.primary));
+  return 0;
+}
+
+/** Creates a group with only the second number and the owner, and adds it to `contacts.json`. */
+export async function createGroup({ dir, account, alias, project, name, say = console.log } = {}) {
+  const root = paths(dir);
+  const L = localeFor(readJson(root.config));
+  const chosen = pickAccount(root, account);
+  if (!chosen) { say(L.courier.accounts.unknown(account)); return 2; }
+  if (chosen.network === 'telegram') { say(L.telegram.courier.cannotCreateGroup); return 1; }
+  const c = accountPaths(root, chosen.alias);
   const d = await request(c, 'create-group', c.groupCreated, JSON.stringify({ alias, project, name }));
   if (!d) return 2;
   fs.rmSync(c.groupCreated, { force: true });
@@ -159,9 +206,19 @@ export async function createGroup({ dir, alias, project, name, say = console.log
   return d.saved && d.ownerIn ? 0 : 1;
 }
 
+/** The paths of the account a group belongs to, or null, after saying that a bot cannot do this. */
+function accountOfGroup(dir, alias, say) {
+  const c = paths(dir);
+  const chosen = pickAccount(c, accountOfConversation(c.contacts, alias));
+  if (chosen.network !== 'telegram') return accountPaths(c, chosen.alias);
+  say(localeFor(readJson(c.config)).telegram.courier.cannotManageGroup);
+  return null;
+}
+
 /** Puts in the group whoever is in its `participants` in `contacts.json` and is not there yet. The number never goes through an argument. */
 export async function addMembers({ dir, alias, say = console.log } = {}) {
-  const c = paths(dir);
+  const c = accountOfGroup(dir, alias, say);
+  if (!c) return 1;
   const d = await request(c, 'add-members', c.membersAdded, JSON.stringify({ alias }));
   if (!d) return 2;
   fs.rmSync(c.membersAdded, { force: true });
@@ -174,7 +231,8 @@ export async function addMembers({ dir, alias, say = console.log } = {}) {
 
 /** Makes a participant of the group an admin of it: the owner, or whoever the alias names. */
 export async function makeAdmin({ dir, alias, person, say = console.log } = {}) {
-  const c = paths(dir);
+  const c = accountOfGroup(dir, alias, say);
+  if (!c) return 1;
   const d = await request(c, 'make-admin', c.adminMade, JSON.stringify({ alias, person }));
   if (!d) return 2;
   fs.rmSync(c.adminMade, { force: true });
@@ -201,54 +259,65 @@ export async function readStdin(maxLength = 200) {
  * Connects the second number (`send_from`) by code. The previous login, if any, is set aside, never deleted. After connecting, the
  * courier stays running in this terminal.
  */
-export async function pair({ dir, ...rest } = {}) {
+export async function pair({ dir, account = MAIN_ACCOUNT, ...rest } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
-  if (!readContacts(c.contacts).sendFrom) {
+  if (pickAccount(c, account)?.network === 'telegram') {
+    console.error(L.telegram.courier.noPairing);
+    return 2;
+  }
+  if (!readContacts(c.contacts, account).sendFrom) {
     console.error(L.courier.pairMissingSendFrom(c.contacts));
     return 2;
   }
-  if (readList(c.contacts).reason) {
+  if (readList(c.contacts, account).reason) {
     console.error(L.courier.pairInvalid(c.contacts));
     return 2;
   }
   if (await stop({ dir, final: false }) !== 0) return 1;
-  return start({ dir, pair: true, ...rest });
+  return start({ dir, account, pair: true, ...rest });
 }
 
 /**
  * Saves the target and starts. The number comes from standard input (and moves into contacts.json) or from contacts.json itself. It never comes by
  * argument, which would appear in the process list. The WhatsApp server has to say it exists; no message is sent.
  */
-export async function target({ dir, typed = '', ...rest } = {}) {
+export async function target({ dir, account = MAIN_ACCOUNT, typed = '', ...rest } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
-  const number = typed ? cleanNumber(typed) : readContacts(c.contacts).notifyTo;
+  if (pickAccount(c, account)?.network === 'telegram') {
+    console.error(L.telegram.courier.noPairing);
+    return 2;
+  }
+  const number = typed ? cleanNumber(typed) : readContacts(c.contacts, account).notifyTo;
   if (!number) {
     console.error(typed ? L.courier.targetNotPhone : L.courier.targetMissingNotifyTo(c.contacts));
     return 2;
   }
   // With another courier still running, touching the target would leave the two disagreeing.
   if (await stop({ dir, final: false }) !== 0) return 1;
-  if (typed && !saveTarget(c.contacts, number)) {
+  if (typed && !saveTarget(c.contacts, number, account)) {
     console.error(L.courier.writeError(c.contacts));
     return 2;
   }
-  fs.rmSync(c.pairing, { force: true });
-  return start({ dir, saveTarget: true, ...rest });
+  fs.rmSync(accountPaths(c, account).pairing, { force: true });
+  return start({ dir, account, saveTarget: true, ...rest });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const i = args.indexOf('--dir');
   const dir = i >= 0 ? args[i + 1] : undefined;
+  const at = args.indexOf('--account');
+  const account = at >= 0 ? args[at + 1] : undefined;
   const command = [['--stop', stop], ['--doctor', doctor], ['--groups', groups], ['--pair', pair]].find(([n]) => args.includes(n));
   const g = args.indexOf('--create-group');
-  if (g >= 0) process.exitCode = await createGroup({ dir, alias: args[g + 1], project: args[g + 2], name: args[g + 3] });
+  if (g >= 0) process.exitCode = await createGroup({ dir, account, alias: args[g + 1], project: args[g + 2], name: args[g + 3] });
   else if (args.includes('--add-members')) process.exitCode = await addMembers({ dir, alias: args[args.indexOf('--add-members') + 1] });
   else if (args.includes('--make-admin')) process.exitCode = await makeAdmin({ dir, alias: args[args.indexOf('--make-admin') + 1], person: args[args.indexOf('--make-admin') + 2] });
-  else if (args.includes('--install')) process.exitCode = await start({ dir, pair: args.includes('--pair'), saveTarget: true, codeInFile: true });
-  else if (command) process.exitCode = await command[1]({ dir });
-  else if (args.includes('--target')) process.exitCode = await target({ dir, typed: await readStdin() });
+  else if (args.includes('--install')) process.exitCode = await start({ dir, account, pair: args.includes('--pair'), saveTarget: true, codeInFile: true });
+  else if (command) process.exitCode = await command[1]({ dir, account });
+  else if (args.includes('--use')) process.exitCode = use({ dir, account: args[args.indexOf('--use') + 1] });
+  else if (args.includes('--target')) process.exitCode = await target({ dir, account, typed: await readStdin() });
   else process.exitCode = await start({ dir, auto: args.includes('--auto') });
 }
