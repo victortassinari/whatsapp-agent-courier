@@ -66,7 +66,11 @@ export class Guests {
     const count = p?.day === day ? p.count : 0;
     if (count >= this.limits.messages || (!count && Object.values(people).filter((x) => x.day === day).length >= this.limits.people)) return false;
     people[alias] = { number, label: cleanName(name) ?? p?.label ?? null, last: this.now(), day, count: count + 1 };
-    this.#save();
+    try { this.#save(); } catch (e) {
+      // It will be tried again: it does not count twice.
+      if (p) people[alias] = p; else delete people[alias];
+      throw e;
+    }
     return true;
   }
 
