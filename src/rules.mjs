@@ -203,9 +203,9 @@ export function buildMessage(item, times = 1, inGroup = false, L = locale('en'))
   return lines.join('\n');
 }
 
-/** A voice message has no caption: who sent it and the tag to answer with go in this text, right after it. With `plain`, only that the voice is generated. */
-export const buildSignature = ({ agent, project, tag, mention = [] }, L = locale('en'), plain = false) =>
-  [`${plain ? '' : `*[${agent} · ${project}]* ${tag}\n`}${L.message.voiceAbove}`, ...mention.map((x) => `@${x}`)].join(' ');
+/** A voice message has no caption: who sent it and the tag to answer with go in this text, right after it. */
+export const buildSignature = ({ agent, project, tag, mention = [] }, L = locale('en')) =>
+  [`*[${agent} · ${project}]* ${tag}\n${L.message.voiceAbove}`, ...mention.map((x) => `@${x}`)].join(' ');
 
 /** `@alias` in a text. Before the @ there cannot be a letter, digit or dot: otherwise an e-mail would become a mention. */
 export const MENTION = /(?<![\p{L}\p{N}_.@+-])@([a-z0-9][a-z0-9-]*)(?![\p{L}\p{N}_@]|\.[\p{L}\p{N}])/giu;
