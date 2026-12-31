@@ -109,17 +109,18 @@ test('a long send does not hold what arrives, nor takes a second one with it', a
 });
 
 test('a download holds only its own conversation, in order, and up to three go at once', async () => {
-  const people = Object.fromEntries(['ana', 'bia', 'caio', 'davi', 'eva'].map((alias, i) => [alias, person(`551194444440${i}`)]));
+  const numbers = [2, 4, 6, 7, 8].map((n) => `55119${String(n).repeat(8)}`);
+  const people = Object.fromEntries(['ana', 'bia', 'caio', 'davi', 'eva'].map((alias, i) => [alias, person(numbers[i])]));
   const x = await whatsapp({ contacts: { conversations: people } });
   await x.run(5);
   const g = x.holdDownload();
   x.zap.file(OWNER, 'video', 'film', { mime: 'video/mp4', caption: 'look' });
   x.zap.receive(OWNER, 'and this');
   await x.run();
-  x.zap.receive('5511944444400', 'from another one');
+  x.zap.receive(numbers[0], 'from another one');
   await until(() => x.texts().length, () => x.run(1, 1000));
   assert.deepEqual(x.texts(), ['from another one']);
-  for (const i of [1, 2, 3, 4]) x.zap.file(`551194444440${i}`, 'document', `file ${i}`, { name: `${i}.pdf` });
+  for (const i of [1, 2, 3, 4]) x.zap.file(numbers[i], 'document', `file ${i}`, { name: `${i}.pdf` });
   await until(() => g.reached === 3, () => x.run(1, 1000));
   await x.run(3, 1000);
   assert.equal(g.reached, 3);
