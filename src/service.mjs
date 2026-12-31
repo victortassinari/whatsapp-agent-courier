@@ -94,6 +94,7 @@ export class Service {
     this.downloading = new Map(); // name of the message -> its download in progress
     this.downloaded = new Map(); // name of the message -> its attachments, until it is delivered
     this.downloadFailures = new Map(); // name of the message -> { first, times, until }
+    this.downloadDrops = new Map(); // name of the message -> { first, times }: the connection fell during its download
     this.fileEnded = false; // a download ended since the last look at the messages
     this.batches = new Map(); // batch with files still missing in the queue -> when it was first seen
     this.sending = null; // the send in progress, one at a time
@@ -1069,6 +1070,7 @@ export class Service {
     fs.rmSync(path.join(this.c.incoming, name), { force: true });
     this.downloaded.delete(name);
     this.downloadFailures.delete(name);
+    this.downloadDrops.delete(name);
     return true;
   }
 
@@ -1264,8 +1266,15 @@ export class Service {
       this.downloaded.set(name, [a]);
     } catch (e) {
       if (e.code === 'too_large') { this.downloaded.set(name, [big]); return; }
-      if (!this.connected || this.stopping) { this.stuck.add(x.conversation); return; }
       const now = this.now();
+      if (!this.connected || this.stopping) {
+        this.stuck.add(x.conversation);
+        // Not a failure of the file. But a connection that comes back only to fall again would hold the conversation forever.
+        const drops = this.downloadDrops.get(name) ?? { first: now, times: 0 };
+        this.downloadDrops.set(name, { first: drops.first, times: drops.times + 1 });
+        if (!this.stopping && drops.times >= 2 && now - drops.first >= OFFLINE_TIMEOUT) this.downloaded.set(name, [{ error: NOT_DOWNLOADED }]);
+        return;
+      }
       const { first, times: before } = this.downloadFailures.get(name) ?? { first: now, times: 0 };
       const times = before + 1;
       this.log('attachment_not_downloaded', { code: errorCode(e), times });
