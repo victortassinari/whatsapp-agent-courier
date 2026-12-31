@@ -155,6 +155,16 @@ receives the audio path at the end of the line and writes the text to standard o
 
 It is optional and the courier does not send the audio anywhere else. If the program fails, the audio is delivered anyway.
 
+The transcription starts as soon as the audio is downloaded. Audios of the same conversation are delivered in the order they arrived; a text sent
+after an audio does not wait for it. When several audios arrive in a row, two optional settings inside `transcription` make them faster:
+
+- `batch` (1 to 16, default 1): how many audios one call may receive. The first goes alone, right away, and those that arrive meanwhile go together in
+  the next call, so the program loads its model once for all of them. The program must accept several paths and write **one line per audio, in the same
+  order, blank when there is no speech**. If the call fails or the number of lines does not match, the courier sends each audio alone.
+  `timeoutSeconds` counts for the whole call.
+- `parallel` (1 to 4, default 1): how many calls run at the same time. Each one loads its own model: raise it only if they fit in memory or in the
+  graphics card, or when the program uses an outside service.
+
 **Answering with a voice message** is another setting, with an outside service: see [voice replies](voice.md).
 
 ## Limits

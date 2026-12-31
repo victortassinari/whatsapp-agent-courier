@@ -17,7 +17,7 @@ import {
   replaceMentions, validateRequest,
 } from './rules.mjs';
 import { findSecret } from './secrets.mjs';
-import { transcribe } from './transcription.mjs';
+import { transcribeAll } from './transcription.mjs';
 import { localeFor } from './locales.mjs';
 
 /** After this, a message without confirmation leaves the queue with a receipt saying it is unknown whether it went out. */
@@ -74,7 +74,10 @@ export class Service {
     this.markFailures = new Map(); // per message: { times, until }
     this.toReact = []; // delivered messages that have not received 👍 yet; memory only, one attempt each
     this.delivering = null; // the delivery in progress, one at a time
-    this.transcribing = null; // the transcription in progress, one at a time
+    /** Calls running, names of the messages in them, and messages ready whose turn has not come. */
+    this.transcriptions = new Set();
+    this.beingTranscribed = new Set();
+    this.transcribed = new Map();
     this.abort = new AbortController(); // stops the transcription when stopping
     this.problem = null;
     this.problemNotified = null;
@@ -1074,7 +1077,8 @@ export class Service {
       : route(line, this.receipts.filter((r) => this.#toOwner(r.to)), listeners, this.now());
     this.lastReply = Math.max(this.now(), (this.lastReply ?? 0) + 1);
     const next = `${this.lastReply}-${id}`;
-    // Audio waits for transcription outside the queue: text that comes later is delivered ahead of it.
+    // Audio waits for transcription outside the queue: text that comes later is delivered ahead of it, and the audios of a conversation keep
+    // their order among themselves.
     const wait = attachments.some(isAudio) && this.config.transcription;
     if (!wait) for (const a of attachments.filter(isAudio)) a.noTranscript = 'no transcription command configured';
     writeJson(path.join(wait ? this.c.transcribe : this.c.replies, `${next}.json`), {
@@ -1094,6 +1098,7 @@ export class Service {
       ...(uncertain ? { uncertain: true } : {}),
       ...(mentioned ? { mentioned: true } : {}),
     });
+    if (wait) this.#attempt('transcription', () => this.#transcribeNext()); // right away, not on the next cycle
     if (m) this.#attempt('quotes', () => this.#keepQuote(next, x, m));
     const receipt = inReplyTo && this.receipts.find((r) => r.id === inReplyTo);
     if (receipt && !receipt.answered) this.#receipt(receipt, receipt.state, { answered: this.now(), reason: receipt.reason });
@@ -1195,35 +1200,70 @@ export class Service {
   }
 
   /**
-   * Transcribes the oldest audio waiting, without holding up the cycle, and delivers the message. The wait stays on disk: if the courier crashes
-   * halfway, it starts over on startup. If it failed or timed out, the audio is delivered without text and saying so.
+   * Transcribes the audios waiting, oldest first, without holding up the cycle: up to `parallel` calls at once, each with up to `batch` audios.
+   * Runs as soon as an audio is downloaded and as soon as a call ends; the cycle only picks up what was left behind. The wait stays on disk: if the
+   * courier crashes halfway, it starts over on startup. If it failed or timed out, the audio is delivered without text and saying so.
    */
   #transcribeNext() {
-    if (this.transcribing || this.stopping) return;
-    const [name] = listJson(this.c.transcribe);
-    if (!name) return;
-    this.transcribing = this.#transcribe(name)
-      .catch((e) => this.log('passing_failure', { where: 'transcription', code: errorCode(e) }))
-      .finally(() => { this.transcribing = null; });
+    if (this.stopping) return;
+    this.#deliverTranscribed();
+    const { batch = 1, parallel = 1 } = this.config.transcription ?? {};
+    while (this.transcriptions.size < parallel) {
+      const taken = [];
+      let audios = 0;
+      for (const name of listJson(this.c.transcribe)) {
+        if (audios >= batch) break;
+        if (this.transcribed.has(name) || this.beingTranscribed.has(name)) continue;
+        const message = readOrFail(path.join(this.c.transcribe, name));
+        // It crashed after delivering and before removing from the wait.
+        if (!message || fs.existsSync(path.join(this.c.replies, name))) { fs.rmSync(path.join(this.c.transcribe, name), { force: true }); continue; }
+        taken.push({ name, message });
+        audios += message.attachments.filter(isAudio).length;
+      }
+      if (!taken.length) return;
+      for (const { name } of taken) this.beingTranscribed.add(name);
+      const call = this.#transcribe(taken)
+        .then(() => true, (e) => { this.log('passing_failure', { where: 'transcription', code: errorCode(e) }); return false; })
+        .then((ok) => {
+          this.transcriptions.delete(call);
+          for (const { name } of taken) this.beingTranscribed.delete(name);
+          // After an unexpected failure the next cycle tries again, never at once.
+          if (ok) this.#attempt('transcription', () => this.#transcribeNext());
+        });
+      this.transcriptions.add(call);
+    }
   }
 
-  async #transcribe(name) {
-    const wait = path.join(this.c.transcribe, name);
-    const delivered = path.join(this.c.replies, name);
-    const message = readOrFail(wait);
-    // It crashed after delivering and before removing from the wait.
-    if (!message || fs.existsSync(delivered)) { fs.rmSync(wait, { force: true }); return; }
-    for (const a of message.attachments.filter(isAudio)) {
-      const { transcription } = this.config;
-      const r = transcription ? await transcribe(transcription, path.join(this.c.received, ...a.file.split('/')), this.abort.signal)
-        : { error: 'no transcription command configured' };
-      if (this.stopping) return; // shut down halfway: it stays in the wait
-      if (r.text) a.transcript = r.text; else a.noTranscript = r.error;
-      this.log('transcription', { ok: !!r.text });
+  /** Ends when the calls running now end. */
+  get transcribing() { return Promise.all(this.transcriptions); }
+
+  async #transcribe(taken) {
+    const audios = taken.flatMap(({ message }) => message.attachments.filter(isAudio));
+    const { transcription } = this.config;
+    const results = transcription ? await transcribeAll(transcription, audios.map((a) => path.join(this.c.received, ...a.file.split('/'))), this.abort.signal)
+      : audios.map(() => ({ error: 'no transcription command configured' }));
+    if (this.stopping) return; // shut down halfway: they stay in the wait
+    audios.forEach((a, i) => {
+      if (results[i].text) a.transcript = results[i].text; else a.noTranscript = results[i].error;
+      this.log('transcription', { ok: !!results[i].text });
+    });
+    for (const { name, message } of taken) this.transcribed.set(name, message);
+  }
+
+  /** Delivers what is ready, except an audio that finished before an earlier one of the same conversation: it waits for its turn. */
+  #deliverTranscribed() {
+    if (!this.transcribed.size) return;
+    const held = new Set();
+    for (const name of listJson(this.c.transcribe)) {
+      const wait = path.join(this.c.transcribe, name);
+      const message = this.transcribed.get(name);
+      const conversation = (message ?? readJson(wait))?.conversation;
+      if (!message || held.has(conversation)) { held.add(conversation); continue; }
+      // The time is that of delivery: the reader discards old messages, and this one may have waited for the computer to turn on.
+      writeJson(path.join(this.c.replies, name), { ...message, received: this.now() });
+      fs.rmSync(wait, { force: true });
+      this.transcribed.delete(name);
     }
-    // The time is that of delivery: the reader discards old messages, and this one may have waited for the computer to turn on.
-    writeJson(delivered, { ...message, received: this.now() });
-    fs.rmSync(wait, { force: true });
   }
 
   // ---------------------------------------------------------------- target
