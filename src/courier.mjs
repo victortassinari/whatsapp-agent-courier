@@ -24,7 +24,7 @@ import { accountPaths, paths, createLog, writeJson, readJson, readOrFail } from 
 import { MAIN_ACCOUNT, accountOfConversation, changeFile, saveTarget, readAccounts, readContacts, readList, cleanNumber } from './contacts.mjs';
 import { Hub } from './hub.mjs';
 import { notify } from './notify.mjs';
-import { takeLock, isAlive } from './lock.mjs';
+import { takeLock, runningOwner } from './lock.mjs';
 import { locale, localeFor } from './locales.mjs';
 
 /**
@@ -80,8 +80,7 @@ export async function stop({ dir, final = true, say = console.log } = {}) {
   const L = localeFor(readJson(c.config));
   // Marks that it was the owner who stopped it: clients do not start it again on their own.
   if (final) fs.writeFileSync(c.stopped, '');
-  const owner = readOrFail(c.lock)?.pid;
-  if (!owner || !isAlive(owner)) {
+  if (!runningOwner(readOrFail(c.lock))) {
     say(L.courier.notRunning);
     return 0;
   }
@@ -100,8 +99,7 @@ export async function stop({ dir, final = true, say = console.log } = {}) {
 /** Leaves a request for the running courier and waits for the answer, which is the newest answer file after the request. */
 export async function request(c, command, reply, body = '') {
   const L = localeFor(readJson(c.config));
-  const owner = readJson(c.lock)?.pid;
-  if (!owner || !isAlive(owner)) {
+  if (!runningOwner(readJson(c.lock))) {
     console.error(L.courier.startFirst);
     return null;
   }

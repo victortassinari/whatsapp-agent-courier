@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { paths, readJson } from './files.mjs';
-import { isAlive } from './lock.mjs';
+import { runningOwner } from './lock.mjs';
 import { localeFor } from './locales.mjs';
 
 const L = localeFor(readJson(paths().config));
@@ -35,8 +35,7 @@ if (!path.isAbsolute(NPM) || !/^npm-cli\.c?js$/.test(path.basename(NPM))) {
   console.error(L.update.throughNpm);
   process.exit(2);
 }
-const owner = readJson(paths().lock)?.pid;
-if (owner && isAlive(owner)) {
+if (runningOwner(readJson(paths().lock))) {
   console.error(L.update.courierRunning);
   process.exit(2);
 }

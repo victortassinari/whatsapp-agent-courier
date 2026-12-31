@@ -27,7 +27,7 @@ import { accountPaths, defaultDir, paths, readJson, readOrFail } from './files.m
 import { stop, readStdin, groups, request as askCourier } from './courier.mjs';
 import { isAlias, DEFAULT_OWNER, MAIN_ACCOUNT, readAccounts, saveAccount, saveConversation, readContacts, readList, cleanNumber, sameNumber, changeFile, numberForFile, splitCountry } from './contacts.mjs';
 import { findPython, ROOT, runPython } from './python.mjs';
-import { isAlive } from './lock.mjs';
+import { runningOwner } from './lock.mjs';
 import { isNodeOk } from './node-version.mjs';
 import { locale, localeFor } from './locales.mjs';
 
@@ -54,8 +54,8 @@ export function wrongSide() {
 
 /** The state saved by the courier running now, or null if there is none. State from a process that already died does not count. */
 export function runningNow(c, account = MAIN_ACCOUNT) {
-  const pid = readJson(c.lock)?.pid;
-  if (!pid || !isAlive(pid)) return null;
+  const pid = runningOwner(readJson(c.lock));
+  if (!pid) return null;
   const e = readJson(c.state);
   if (e?.pid !== pid) return { pid };
   // The fields at the top are the primary account's, which may be another one.

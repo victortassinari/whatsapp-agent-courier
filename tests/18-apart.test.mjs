@@ -1,11 +1,16 @@
 /** Sending and receiving go apart, and what the service does when the network or the disk fails halfway. Fake WhatsApp and fake Bot API, no network. */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
+import { doctor, stop } from '../src/courier.mjs';
 import { numberDigest } from '../src/contacts.mjs';
 import { accountPaths, listJson, paths, readJson, writeJson } from '../src/files.mjs';
+import { locale } from '../src/locales.mjs';
+import { runningOwner } from '../src/lock.mjs';
 import { Service } from '../src/service.mjs';
+import { runningNow } from '../src/setup.mjs';
 import { Telegram } from '../src/telegram.mjs';
 import { BOT, FakeTelegram, TOKEN } from './fake-telegram.mjs';
 import { OWNER, breathe, buildCourier, deleteDir, newDir, receipt, replies, request, requestFile } from './helpers.mjs';
@@ -218,4 +223,23 @@ test('repeated as urgent: the common one in the queue takes the urgency; one tha
   await x.run(2);
   assert.deepEqual([again, now, twice].map((p) => x.receipt(p).state), ['sent', 'sent', 'merged']);
   assert.equal(x.receipt(twice).mergedInto, now.id);
+});
+
+test('another program with the number of a dead courier is not the courier: nothing is asked of it, and it goes on', async () => {
+  const dir = newDir();
+  const c = paths(dir);
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  try {
+    writeJson(c.lock, { pid: child.pid, created: Date.now() - 86_400_000, token: 'x' });
+    writeJson(c.state, { pid: child.pid, connection: { status: 'connected' }, paired: true });
+    const said = [];
+    assert.equal(await stop({ dir, say: (t) => said.push(t) }), 0);
+    assert.deepEqual([said, fs.existsSync(path.join(c.commands, 'stop'))], [[locale('en').courier.notRunning], false]);
+    assert.equal(await doctor({ dir, say() {} }), 2);
+    assert.deepEqual([runningNow(c), fs.existsSync(path.join(c.commands, 'doctor')), child.exitCode], [null, false, null]);
+    // The real one, born before its lock, and one whose start could not be found out: it counts as the courier.
+    const now = Date.now();
+    assert.equal(runningOwner({ pid: child.pid, created: now }, () => now - 500), child.pid);
+    assert.equal(runningOwner({ pid: child.pid, created: now - 1 }, () => null), child.pid);
+  } finally { child.kill(); deleteDir(dir); }
 });
