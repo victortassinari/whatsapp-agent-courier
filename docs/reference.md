@@ -251,7 +251,8 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 - **Whoever has the bot token** reads what is written to the bot and writes as it, but does not become the owner. Revoke it in @BotFather.
 - **Whoever has your WhatsApp or your Telegram commands the agents.** An unlocked phone, a forgotten linked device, or a cloned number count as you. Text that you copy
   and paste is also yours.
-- **Any program running as your user** can read the data folder and put a message in the queue.
+- **Any program running as your user**, agents included, can read the data folder, put a message in the queue and forge one from you. See
+  [who can write in the data folder](../SECURITY.md#who-can-write-in-the-data-folder).
 - **baileys and what it brings run as your user.** They are 51 packages, with pinned version and digest, and none of them runs a program when installed.
 - **A power loss at the exact moment a message arrives can lose it.** You notice by the missing 👍.
 - **The secret filter misses in both directions.** It blocks known formats.
