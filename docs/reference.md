@@ -291,6 +291,7 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `contacts.json` | yes, the ones you registered, and Telegram ids | no | you delete it |
 | `session/` | yes: the account, `numbers.json` with the registered numbers, and the codes and numbers that WhatsApp reports | no | you delete it |
 | `session/bot.json` | no: the bot token, on a Telegram account | no | you delete it, and revoke the token |
+| `session/first-bot.json` | no: the id of the first bot of a Telegram account, which is public, to tell its messages from those of a later one | no | you delete it |
 | `accounts/<alias>/` | each account besides the first WhatsApp, with the same files as here | as here | you delete it |
 | `quotes.json` | no: aliases and message ids; in a group, also the internal code or number of the author | no | the last 300 messages |
 | `guest-replies/` | no: aliases, and the name each guest chose | yes, only with guests on | `keepDays` |

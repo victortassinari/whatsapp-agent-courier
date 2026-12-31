@@ -101,6 +101,9 @@ export function accountPaths(c, alias) {
   return { ...c, ...own, accountDir: dir };
 }
 
+/** Next to `bot.json`: the first bot of the account. The messages of any other carry its id, because each bot counts them from the start. */
+export const FIRST_BOT = 'first-bot.json';
+
 /** A short synchronous pause, only to retry a file swap refused by Windows. */
 function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

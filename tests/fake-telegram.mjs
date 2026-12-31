@@ -11,6 +11,7 @@ export const BOT = { id: 1000000001, is_bot: true, first_name: 'Courier', userna
 export class FakeTelegram {
   constructor() {
     this.token = TOKEN;
+    this.me = BOT;
     this.webhook = '';
     this.readsGroups = false;
     this.updates = [];
@@ -60,7 +61,7 @@ export class FakeTelegram {
     const i = this.failures.findIndex((f) => f.method === rest);
     if (i >= 0) { const [f] = this.failures.splice(i, 1); refuse(f.status, f.description ?? 'failure', f.parameters); return; }
     const ok = (result) => reply(200, { ok: true, result });
-    if (rest === 'getMe') ok({ ...BOT, can_read_all_group_messages: this.readsGroups });
+    if (rest === 'getMe') ok({ ...this.me, can_read_all_group_messages: this.readsGroups });
     else if (rest === 'getWebhookInfo') ok({ url: this.webhook });
     else if (rest === 'getUpdates') {
       if (params.offset) this.updates = this.updates.filter((u) => u.update_id >= params.offset);

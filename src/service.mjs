@@ -1184,10 +1184,10 @@ export class Service {
     writeJson(this.c.quotes, { ...Object.fromEntries(kept), [next]: { conversation: x.conversation, id: m.target ?? x.key.id, ...(isGuest(x.conversation) ? {} : { jid: x.key.remoteJid }), ...(x.key.participant ? { participant: x.key.participant } : {}) } });
   }
 
-  /** What a request answers, for the engine to quote, or null: too old, or from another conversation. The text goes out anyway. */
+  /** What a request answers, for the engine to quote, or null: too old, from another conversation, or received by another bot. The text goes out anyway. */
   #quoteFor(item, conv) {
     const q = item.replyTo && readJson(this.c.quotes, {})?.[item.replyTo];
-    if (!q || q.conversation !== (conv?.alias ?? this.owner)) return null;
+    if (!q || q.conversation !== (conv?.alias ?? this.owner) || this.engine.reaches?.(q.id) === false) return null;
     return { ...q, text: String(readJson(path.join(conv?.type === 'guest' ? this.c.guestReplies : this.c.replies, `${item.replyTo}.json`))?.text ?? '').slice(0, 300) };
   }
 
@@ -1284,6 +1284,7 @@ export class Service {
       const code = errorCode(e);
       this.log('mark_failed', { state, code });
       if (code === 'disconnected') return;
+      if (code === 'other_bot') { drop(code); return; }
       const times = (this.markFailures.get(id)?.times ?? 0) + 1;
       if (times >= 5) drop('failed'); else this.markFailures.set(id, { times, until: this.now() + times * 30_000 });
     }

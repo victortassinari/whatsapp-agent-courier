@@ -78,6 +78,14 @@ async function telegram() {
   x.replies = () => replies(root);
   await x.start();
   open.push(x);
+  /** The bot of the account changes, as the setup does it. The count of messages starts again. */
+  x.changeBot = async (id, token) => {
+    Object.assign(x.tg, { token, me: { ...BOT, id }, n: 0 });
+    writeJson(x.c.bot, { token, username: BOT.username });
+    fs.utimesSync(x.c.bot, new Date(), new Date(Date.now() + id % 1000 * 1000)); // for sure another time than before
+    await until(() => x.engine.bot?.id === id && x.engine.state.status === 'connected', () => x.run(1, 1000));
+    await x.run();
+  };
   return x;
 }
 
@@ -284,4 +292,33 @@ test('Telegram: a message the disk refused is not confirmed to the server, and a
   await until(() => !x.tg.updates.length);
   await x.run(2);
   assert.deepEqual(x.replies().map((r) => r.text), ['first', 'second']);
+});
+
+test('Telegram: with another bot, a message with a repeated number is delivered, and nothing links to those of the bot before', async () => {
+  const x = await telegram();
+  const say = async (text, more) => {
+    const before = x.replies().length;
+    const m = x.tg.receive(TG_OWNER, text, more);
+    await until(() => x.replies().length > before, () => x.run(1, 1000));
+    return { m, got: x.replies().at(-1) };
+  };
+  const one = await say('from the first bot');
+  const asked = x.request('done');
+  await x.run();
+  assert.match(x.receipt(asked).messageId, /^p:\d+$/);
+  const number = Number(x.receipt(asked).messageId.split(':')[1]);
+
+  await x.changeBot(1000000009, ['1000000009', 'B'.repeat(35)].join(':'));
+  const two = await say('from the second', { reply_to_message: { message_id: number, date: 1, text: 'something else' } });
+  assert.equal(two.m.message_id, one.m.message_id);
+  assert.deepEqual([two.got.text, two.got.inReplyTo], ['from the second', null]);
+  const [old, fresh] = [x.request('to the first', { replyTo: one.got.id }), x.request('to the second', { replyTo: two.got.id })];
+  await x.run(3);
+  const quotes = [old, fresh].map((p) => x.tg.sent.find((s) => s.params.text.includes(p === old ? 'to the first' : 'to the second')).params.reply_parameters?.message_id);
+  assert.deepEqual([quotes, x.receipt(old).quoted, x.receipt(fresh).quoted], [[undefined, two.m.message_id], false, true]);
+  assert.match(x.receipt(fresh).messageId, /^p1000000009:\d+$/);
+
+  // Back to the first: its ids are the ones already on disk.
+  await x.changeBot(BOT.id, TOKEN);
+  assert.deepEqual([x.engine.reaches(`p:${number}`), x.engine.reaches(x.receipt(fresh).messageId), x.engine.reaches('-1001234567890:7')], [true, false, true]);
 });
