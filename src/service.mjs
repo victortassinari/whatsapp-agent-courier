@@ -33,6 +33,10 @@ const MAX_FAILURES = 5;
 const PATIENCE = 5000;
 /** Files being downloaded at once, each of another conversation. */
 const MAX_DOWNLOADS = 3;
+/** A file that does not download is tried again for this long, waiting 5 seconds, then 10, 20... The rest of the conversation waits with it, so not for more. */
+const DOWNLOAD_TIMEOUT = 2 * 60_000;
+/** Without a connection there is no trying: after this long the text is delivered without its file. */
+const OFFLINE_TIMEOUT = 10 * 60_000;
 /** Asked to stop in the middle of a send: how long it has to finish before the connection closes. `--stop` waits 90 seconds in all. */
 const LAST_SEND_WAIT = 30_000;
 
@@ -44,6 +48,8 @@ const TEXTS = {
   deleted: '[the person deleted a message that had already been delivered]',
   failed: '[a message arrived that the courier could not deliver; see it on your phone]',
 };
+
+const NOT_DOWNLOADED = 'could not download it; see it on your phone';
 
 const isAudio = (a) => !!a.file && a.mime?.startsWith('audio/');
 const digest = (...parts) => createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
@@ -85,6 +91,7 @@ export class Service {
     this.stuck = new Set(); // conversations whose turn failed: tried again on the next cycle, never at once
     this.downloading = new Map(); // name of the message -> its download in progress
     this.downloaded = new Map(); // name of the message -> its attachments, until it is delivered
+    this.downloadFailures = new Map(); // name of the message -> { first, times, until }
     this.fileEnded = false; // a download ended since the last look at the messages
     this.sending = null; // the send in progress, one at a time
     this.leaving = null; // id of the request in it
@@ -974,7 +981,7 @@ export class Service {
       if (!('data' in read)) continue;
       const x = read.data;
       if (this.now() < x.after || stopped.has(x.conversation)) continue;
-      if (this.downloading.has(name)) { stopped.add(x.conversation); continue; }
+      if (this.downloading.has(name) || this.now() < (this.downloadFailures.get(name)?.until ?? 0)) { stopped.add(x.conversation); continue; }
       const wait = () => { stopped.add(x.conversation); if (!this.downloading.has(name)) this.stuck.add(x.conversation); };
       try {
         if (!await this.#deliver(name, x)) wait();
@@ -998,6 +1005,7 @@ export class Service {
     writeJson(this.c.seen, [...this.seen]);
     fs.rmSync(path.join(this.c.incoming, name), { force: true });
     this.downloaded.delete(name);
+    this.downloadFailures.delete(name);
     return true;
   }
 
@@ -1169,14 +1177,20 @@ export class Service {
     const limit = Math.min(configured, this.engine.limits?.download ?? Infinity);
     const big = { error: limit < configured ? 'larger than 20 MB, the most a Telegram bot can download; see it on your phone' : 'larger than the configured limit; see it on your phone', ...(size ? { size } : {}) };
     if (size > limit) { this.log('attachment_refused', { bytes: size }); return [big]; }
-    if (!this.connected || this.downloading.size >= MAX_DOWNLOADS) return null;
+    if (!this.connected) {
+      // Counted from the start too: right after turning on, it has not had the chance to connect. `connection` learns of a drop on the next cycle.
+      if (this.connection.status === 'connected' || this.now() - Math.max(this.connection.since, this.started, x.arrived) < OFFLINE_TIMEOUT) return null;
+      this.log('attachment_not_downloaded', { code: 'disconnected' });
+      return [{ error: NOT_DOWNLOADED }];
+    }
+    if (this.downloading.size >= MAX_DOWNLOADS) return null;
     this.downloading.set(name, this.#download(name, x, msg, { content, suggested, limit, big })
       .catch((e) => this.log('passing_failure', { where: 'download', code: errorCode(e) }))
       .finally(() => { this.downloading.delete(name); this.fileEnded = true; }));
     return null;
   }
 
-  /** Downloads the file of a message and leaves the list for the reply in `downloaded`; or nothing, to try again later (up to 3 times). */
+  /** Downloads the file of a message and leaves the list for the reply in `downloaded`; or nothing, to try again later. */
   async #download(name, x, msg, { content, suggested, limit, big }) {
     const temporary = path.join(this.c.incoming, `${name}.part.tmp`);
     try {
@@ -1184,19 +1198,16 @@ export class Service {
       if (!fs.existsSync(path.join(this.c.incoming, name))) return; // deleted during the download
       const a = keepReceived(temporary, suggested, { received: this.c.received, day: localDay(new Date(this.now())), label: this.engine.label });
       this.log('attachment_received', { type: a.type, bytes: a.size }); // no file name
-      this.deliveryFailures.delete(`${name}.attachment`);
       this.downloaded.set(name, [a]);
     } catch (e) {
       if (e.code === 'too_large') { this.downloaded.set(name, [big]); return; }
-      this.stuck.add(x.conversation);
-      if (!this.connected || this.stopping) return;
-      const times = (this.deliveryFailures.get(`${name}.attachment`) ?? 0) + 1;
-      this.deliveryFailures.set(`${name}.attachment`, times);
+      if (!this.connected || this.stopping) { this.stuck.add(x.conversation); return; }
+      const now = this.now();
+      const { first, times: before } = this.downloadFailures.get(name) ?? { first: now, times: 0 };
+      const times = before + 1;
       this.log('attachment_not_downloaded', { code: errorCode(e), times });
-      if (times < 3) return;
-      this.deliveryFailures.delete(`${name}.attachment`);
-      this.stuck.delete(x.conversation);
-      this.downloaded.set(name, [{ error: 'could not download it; see it on your phone' }]);
+      if (now - first >= DOWNLOAD_TIMEOUT) this.downloaded.set(name, [{ error: NOT_DOWNLOADED }]);
+      this.downloadFailures.set(name, { first, times, until: now - first >= DOWNLOAD_TIMEOUT ? 0 : Math.min(now + 5000 * 2 ** before, first + DOWNLOAD_TIMEOUT) });
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 

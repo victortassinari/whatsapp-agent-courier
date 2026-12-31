@@ -171,3 +171,28 @@ test('Telegram: stopping cuts a send that does not end, and it is not sent again
   await x.run(2);
   assert.deepEqual([x.receipt(p).state, x.tg.sent.length], ['sending', 1]);
 });
+
+test('a file that fails is tried again, each time later, and arrives when the network comes back', async () => {
+  const x = await whatsapp();
+  const { downloadMedia } = x.zap.package;
+  let tries = 0;
+  x.zap.package.downloadMedia = async () => { tries++; throw new Error('media offline'); };
+  x.zap.file(OWNER, 'image', 'photo', { mime: 'image/jpeg', caption: 'look' });
+  x.zap.receive(OWNER, 'behind it');
+  const at = [];
+  for (let s = 0; s < 80; s++) { const before = tries; await x.run(1, 1000); await x.s.delivering; if (tries > before) at.push(s); }
+  assert.deepEqual([at, x.texts()], [[0, 5, 15, 35, 75], []]);
+  x.zap.package.downloadMedia = downloadMedia;
+  await x.run(45, 1000);
+  assert.deepEqual(x.replies().map((r) => [r.text, r.attachments.map((a) => a.type)]), [['look', ['photo']], ['behind it', []]]);
+});
+
+test('without a connection for long, the text goes without its file, and says so', async () => {
+  const x = await whatsapp();
+  x.zap.package.downloadMedia = async () => { x.zap.drop(428); throw new Error('dropped'); };
+  x.zap.file(OWNER, 'image', 'photo', { mime: 'image/jpeg', caption: 'look' });
+  await x.run(10);
+  assert.deepEqual(x.texts(), []);
+  await x.run(13);
+  assert.deepEqual(x.replies().map((r) => [r.text, /could not download/.test(r.attachments[0].error)]), [['look', true]]);
+});

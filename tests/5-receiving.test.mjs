@@ -203,7 +203,7 @@ test('media: photo, video, video note, audio and document, with a cleaned name i
   assert.ok(!fs.readdirSync(x.c.incoming).length, 'no leftover download chunk');
 });
 
-test('large media is not downloaded, even if it lies about the size; failure tries three times and warns; no 👍 in all three cases', async () => {
+test('large media is not downloaded, even if it lies about the size; a failure is tried again for two minutes and warns; no 👍 in all three cases', async () => {
   writeJson(x.c.config, { files: { receivedMB: 1 } });
   x.zap.file(OWNER, 'video', 'x', { size: 5_000_000 });
   await x.run();
@@ -211,7 +211,7 @@ test('large media is not downloaded, even if it lies about the size; failure tri
   x.zap.file(OWNER, 'video', 'y'.repeat(1_200_000), { size: 10 });
   x.zap.file(OWNER, 'image', 'offline');
   x.zap.receive(OWNER, 'next one');
-  await x.run(4);
+  await x.run(5);
   const r = x.replies();
   assert.deepEqual(r.map((m) => m.attachments[0]?.error?.split(';')[0]), ['larger than the configured limit', 'larger than the configured limit', 'could not download it', undefined]);
   assert.equal(r.at(-1).text, 'next one', 'the order is kept');
