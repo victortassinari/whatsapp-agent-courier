@@ -772,8 +772,8 @@ export class Service {
     const messageId = this.engine.newId();
     const isSpeech = item.type === 'voice';
     // The missing signature is saved before the audio leaves: if the courier crashes halfway, it still goes. In the owner's conversation there is
-    // none: only the owner and the agents are there, and quoting the audio is enough to answer.
-    const signs = isSpeech && !!conv && conv.type !== 'guest';
+    // none: only the owner and the agents are there, and quoting the audio is enough to answer. Someone outside gets only the audio.
+    const signs = isSpeech && !!conv && !isOutside(conv);
     this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId, ...(item.replyTo ? { quoted: !!this.#quoteFor(item, conv) } : {}), ...(signs ? { signature: 'missing' } : {}) });
     const inGroup = conv?.type === 'group';
     const plain = item.plain || isOutside(conv);
@@ -837,7 +837,7 @@ export class Service {
       const messageId = this.engine.newId();
       let signal;
       try {
-        const { text, mentions } = this.engine.compose(buildSignature(r, this.#L(), isOutside(conv)), conv.type === 'group' ? conv.participants : [], (n) => this.addresses.canonical(n));
+        const { text, mentions } = this.engine.compose(buildSignature(r, this.#L()), conv.type === 'group' ? conv.participants : [], (n) => this.addresses.canonical(n));
         signal = await this.engine.sendText(target, text, messageId, mentions);
       } catch (e) {
         const times = failures.times + 1;

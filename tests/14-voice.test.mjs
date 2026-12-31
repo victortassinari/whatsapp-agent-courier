@@ -247,17 +247,15 @@ test('the real package builds a voice message with what the engine passes', asyn
   assert.deepEqual([m.ptt, m.seconds, m.mimetype, Number(m.fileLength)], [true, 3, 'audio/ogg; codecs=opus', ogg().length]);
 });
 
-test('to a contact, the note after the audio says the voice is generated, without names or tag, and quoting it finds the agent', async () => {
+test('a contact gets only the audio, and quoting it finds the agent', async () => {
   const HOTEL = '5511922222222';
   writeContacts(x.c, { conversations: { team: GROUP, hotel: { type: 'person', number: `+${HOTEL}`, project: 'demo', permission: 'contact' } } });
   const p = speak('Table for two?', { to: 'hotel' });
-  await x.run(4);
-  const [audio, note, ...rest] = x.zap.sent.filter((s) => s.jid === pn(HOTEL));
-  assert.deepEqual([audio.type, note.text, rest.length], ['audio', 'Voice message above, with a computer-generated voice.', 0]);
-  for (const id of [note.id, audio.id]) {
-    x.zap.receive(HOTEL, { extendedTextMessage: { text: 'Yes', contextInfo: { stanzaId: id, participant: pn(ACCOUNT), quotedMessage: { conversation: 'x' } } } });
-    await x.run(2);
-    const r = x.replies().at(-1);
-    assert.deepEqual([r.inReplyTo, r.to.agent, r.authority], [p.id, 'Claude Code', null]);
-  }
+  await x.run(8);
+  const [audio, ...rest] = x.zap.sent;
+  assert.deepEqual([audio.jid, audio.type, rest.length, x.receipt(p).state, x.receipt(p).signature], [pn(HOTEL), 'audio', 0, 'sent', undefined]);
+  x.zap.receive(HOTEL, { extendedTextMessage: { text: 'Yes', contextInfo: { stanzaId: audio.id, participant: pn(ACCOUNT), quotedMessage: { conversation: 'x' } } } });
+  await x.run(2);
+  const r = x.replies().at(-1);
+  assert.deepEqual([r.inReplyTo, r.to.agent, r.conversation, r.authority], [p.id, 'Claude Code', 'hotel', null]);
 });

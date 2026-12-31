@@ -51,9 +51,9 @@ the same quiet hours and interval as text. During quiet hours the audio is gener
 ## What the person receives
 
 - **Up to 1,000 characters per audio**, or `maxLength` if it is smaller. Markdown, links and emoji are removed from what is spoken.
-- **Signature.** In your own conversation the audio goes alone: quote it to answer the agent that spoke. In a group, or with another person, a short text
+- **Signature.** In your own conversation the audio goes alone: quote it to answer the agent that spoke. In a group, or with a registered person, a short text
   goes right after it with the agent, the project, the tag and "Voice message above, with a computer-generated voice.", so that nobody mistakes it for the
-  person who owns the account. A [contact](reference.md#writing-to-someone-new) gets only that last sentence. Quoting either one works. If the signature fails, the courier tries again without repeating the audio. It counts as one
+  person who owns the account. Quoting either one works. A [contact](reference.md#writing-to-someone-new) gets only the audio, and quoting it is enough to answer. If the signature fails, the courier tries again without repeating the audio. It counts as one
   more message in the daily limit.
 - **Mentioning someone**, only in a group: `--mention ana` (or more aliases, up to 20, or `@ana` in the text) mentions the person in that signature. An alias that is
   not in `participants` is refused before the audio is generated.
