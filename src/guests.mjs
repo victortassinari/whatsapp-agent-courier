@@ -22,8 +22,8 @@ export function cleanName(name) {
 }
 
 export class Guests {
-  constructor({ file, account, now = Date.now }) {
-    Object.assign(this, { file, account, now, limits: null });
+  constructor({ file, account, now = Date.now, log = () => {} }) {
+    Object.assign(this, { file, account, now, log, limits: null, retryAt: null });
     this.data = { secret: null, people: {}, ...readJson(file, {}) };
   }
 
@@ -31,9 +31,17 @@ export class Guests {
   configure(limits) {
     this.limits = limits;
     this.#forget();
+    if (this.retryAt !== null && this.now() >= this.retryAt) this.#save();
   }
 
-  #save() { writeJson(this.file, this.data, 0o600); }
+  /** Never throws: a guest must not hold up the messages of the owner. What the disk refused counts in memory, and is written later. */
+  #save() {
+    if (this.retryAt !== null && this.now() < this.retryAt) return; // each refusal may take half a second of insisting
+    try { writeJson(this.file, this.data, 0o600); this.retryAt = null; } catch (e) {
+      if (this.retryAt === null) this.log('guests_not_saved', { code: e?.code ?? 'unknown' });
+      this.retryAt = this.now() + 60_000;
+    }
+  }
 
   #forget() {
     const { people } = this.data;
@@ -66,11 +74,7 @@ export class Guests {
     const count = p?.day === day ? p.count : 0;
     if (count >= this.limits.messages || (!count && Object.values(people).filter((x) => x.day === day).length >= this.limits.people)) return false;
     people[alias] = { number, label: cleanName(name) ?? p?.label ?? null, last: this.now(), day, count: count + 1 };
-    try { this.#save(); } catch (e) {
-      // It will be tried again: it does not count twice.
-      if (p) people[alias] = p; else delete people[alias];
-      throw e;
-    }
+    this.#save();
     return true;
   }
 

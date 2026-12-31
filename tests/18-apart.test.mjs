@@ -57,18 +57,18 @@ async function whatsapp(options) {
 }
 
 /** The Telegram account alone. `x.start()` opens it, again over the same files if it was stopped. */
-async function telegram() {
+async function telegram(account = {}) {
   const dir = newDir();
   const root = paths(dir);
-  const x = { dir, root, c: accountPaths(root, 'telegram'), clock: new Date().setHours(12, 0, 0, 0), logs: [], tg: await new FakeTelegram().listen() };
-  writeJson(root.contacts, { accounts: { telegram: { type: 'telegram', owner_id: TG_OWNER } } });
+  const x = { dir, root, c: accountPaths(root, 'telegram'), clock: new Date().setHours(12, 0, 0, 0), logs: [], notices: [], tg: await new FakeTelegram().listen() };
+  writeJson(root.contacts, { accounts: { telegram: { type: 'telegram', owner_id: TG_OWNER, ...account } } });
   writeJson(x.c.bot, { token: TOKEN, username: BOT.username });
   writeJson(x.c.pairing, { salt: 's', target: numberDigest('s', String(TG_OWNER)), created: 1 });
   const log = (e, f = {}) => x.logs.push(`${e} ${JSON.stringify(f)}`);
   x.run = async (times = 1, jump = 30_000) => { for (let i = 0; i < times; i++) { x.clock += jump; await x.s.cycle(); await breathe(); } };
   x.start = async () => {
     x.engine = new Telegram({ file: x.c.bot, log, base: x.tg.base, pollSeconds: 5, retry: 20, lastSendWait: 20 });
-    x.s = new Service({ c: x.c, engine: x.engine, account: 'telegram', log, now: () => x.clock, say() {}, notify: async () => true, patience: 200 });
+    x.s = new Service({ c: x.c, engine: x.engine, account: 'telegram', log, now: () => x.clock, say() {}, notify: async (_, m) => { x.notices.push(m); return true; }, patience: 200 });
     await until(() => x.engine.state.status === 'connected', () => x.run(1, 1000));
     await x.run();
   };
@@ -318,6 +318,11 @@ test('Telegram: a message the disk refused is not confirmed to the server, and a
   x.tg.receive(TG_OWNER, 'first');
   x.tg.receive(TG_OWNER, 'second');
   await until(() => x.logs.some((l) => l.startsWith('incoming_not_saved')));
+  await until(() => x.notices.length);
+  const refused = () => x.logs.filter((l) => l.includes('save_incoming')).length;
+  const before = refused();
+  await until(() => refused() > before + 6);
+  assert.deepEqual(x.notices, [locale('en').service.diskBody], 'said once on the computer');
   await x.run(2);
   assert.deepEqual([x.tg.updates.length, x.replies().length, x.engine.state.status], [2, 0, 'connected']);
   await x.stop();
@@ -460,4 +465,33 @@ test('stopping does not wait for a download the server has not answered, and wha
   assert.equal(listJson(x.c.incoming).length, 1, 'it is downloaded next time');
   g.release();
   await until(() => stream.destroyed);
+});
+
+test('Telegram: the file of the guests that cannot be written holds up neither the owner nor the guest', async () => {
+  const x = await telegram({ guests: { enabled: true } });
+  fs.mkdirSync(x.c.guests); // a folder in its place: it cannot be written
+  x.tg.receive(1000000006, 'may I ask?');
+  x.tg.receive(TG_OWNER, 'go ahead');
+  await until(() => x.replies().length && listJson(x.root.guestReplies).length, () => x.run(1, 1000));
+  await until(() => !x.tg.updates.length);
+  assert.deepEqual([x.replies().map((r) => r.text), listJson(x.root.guestReplies).length], [['go ahead'], 1]);
+  assert.ok(x.logs.some((l) => l.startsWith('guests_not_saved')));
+  fs.rmdirSync(x.c.guests);
+  x.tg.receive(1000000006, 'thanks');
+  await until(() => listJson(x.root.guestReplies).length === 2, () => x.run(1, 1000));
+  await x.run(3);
+  assert.equal(Object.values(readJson(x.c.guests).people)[0].count, 2);
+});
+
+test('Telegram: a send that may have gone out does not expire: it ends as unconfirmed, and the owner is told', async () => {
+  const x = await telegram();
+  x.tg.failures.push({ method: 'sendMessage', status: 502, description: 'Bad Gateway' });
+  const p = x.request('before the computer slept');
+  await x.run();
+  assert.equal(x.receipt(p).state, 'sending');
+  await x.run(1, 25 * 3_600_000);
+  assert.deepEqual([x.receipt(p).state, x.receipt(p).reason], ['failed', 'unconfirmed']);
+  await x.run(3);
+  assert.equal(x.tg.sent.length, 2);
+  assert.ok(x.tg.sent[1].params.text.includes(p.tag));
 });
