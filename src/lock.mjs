@@ -43,6 +43,16 @@ function ownerAlive(data, startOf) {
   return start === null || start <= data.created + 2000;
 }
 
+const verdicts = new Map(); // `pid/created` -> the same process? Finding out costs a second on Windows, and the setup asks several times a second
+
+/** PID of the courier that holds this lock, or null: nobody, one that died, or another program that got its number. */
+export function runningOwner(data, startOf = processStart) {
+  if (!Number.isInteger(data?.pid) || !isAlive(data.pid)) return null;
+  const key = `${data.pid}/${data.created}`;
+  if (!verdicts.has(key)) verdicts.set(key, ownerAlive(data, startOf));
+  return verdicts.get(key) ? data.pid : null;
+}
+
 function readText(file) {
   try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
 }
