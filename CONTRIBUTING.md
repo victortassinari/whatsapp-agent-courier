@@ -6,6 +6,9 @@ npm test              # courier, setup and privacy (about 2 minutes)
 npm run test:py       # agent registration, client and MCP
 ```
 
+GitHub Actions runs the same three commands on Windows, Linux and macOS, on every push and pull request, with the oldest Node and Python the project accepts
+(`.github/workflows/test.yml`).
+
 No test uses the internet, connects to WhatsApp or Telegram, or touches your data folder: `tests/fake-whatsapp.mjs` and `tests/fake-telegram.mjs` play the
 servers.
 ElevenLabs is also fake, a small server on this computer: no test uses a key or spends credits.
