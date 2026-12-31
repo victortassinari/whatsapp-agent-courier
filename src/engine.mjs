@@ -402,7 +402,7 @@ export class Engine {
   }
 
   async #send(jid, content, id, limit = SEND_WAIT, quote = null) {
-    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    if (this.state.status !== 'connected' || this.stopping) throw new EngineError('disconnected');
     const server = new Promise((r) => { this.waitingServer.set(id, r); });
     // Stopping does not wait for an upload: with the connection closed, it would be for nothing.
     const stopped = new Promise((r) => { this.cutSend = r; });

@@ -253,7 +253,7 @@ export class Service {
   async cycle() {
     this.lastCycle = this.now();
     // A passing disk failure must not bring down the courier or stop the rest of the cycle.
-    if (this.#attempt('stop', () => this.#stopRequested())) { this.stopping = true; this.onStop(); return; }
+    if (this.#attempt('stop', () => this.#stopRequested())) { this.finish(); this.onStop(); return; }
     this.#attempt('contacts', () => this.#readContacts());
     this.#attempt('queue', () => this.#receiveRequests());
     this.#attempt('cleanup', () => this.#cleanup());
@@ -274,7 +274,7 @@ export class Service {
       return;
     }
     // A large file can take minutes to go out: what arrives, and a request to stop, are not kept waiting for it.
-    if (!this.sending) {
+    if (!this.sending && !this.stopping) {
       this.sending = this.#attemptAsync('sending', () => this.#sendStep()).finally(() => { this.sending = null; });
       await this.#shortly(this.sending);
     }
@@ -300,7 +300,7 @@ export class Service {
 
   async #connect() {
     if (!this.contacts) { await this.#changeConnection({ status: 'disconnected', reason: 'no_contacts' }); return; }
-    if (!this.engine.running && this.engine.state.reason !== 'no_login' && this.now() >= this.retry.until) {
+    if (!this.stopping && !this.engine.running && this.engine.state.reason !== 'no_login' && this.now() >= this.retry.until) {
       try {
         await this.engine.start(this.pairRequested ? { pair: { number: this.contacts.sendFrom, show: (code) => this.#showCode(code) } } : {});
       } catch (e) {
@@ -342,6 +342,7 @@ export class Service {
     }
     if (await this.#targetHasChanged()) return;
     await this.#attemptAsync('signature', () => this.#sign()); // the one missing, for an audio that already went out
+    if (this.stopping) return;
     await this.#sendNext();
   }
 
@@ -735,6 +736,7 @@ export class Service {
     // Again now: the copy may have changed while waiting in the queue.
     const changed = item.file && await checkDigest(this.#copyOf(item), item.file);
     if (changed) { this.#finish(item, 'refused', { reason: changed }); return; }
+    if (this.stopping) return; // it stays in the queue, for the next time
     // Count before sending: if it crashes halfway, the limit errs toward fewer messages, never more. The id too, to recognize the confirmation.
     writeJson(this.c.counter, { ...counter, sent: counter.sent + 1, lastSent: this.now(), lastBatch: item.batch ?? null });
     const messageId = this.engine.newId();
@@ -1480,7 +1482,7 @@ export class Service {
       // The owner asked, and nothing is urgent: what is going out ends first, so nobody is left without knowing whether it went out.
       if (!this.closing && this.sending) await this.#shortly(this.sending, LAST_SEND_WAIT);
       clearInterval(beat);
-      const clean = await (this.closing ?? this.engine.stop());
+      const clean = await (this.closing ??= this.engine.stop());
       await Promise.all([this.sending, this.delivering, ...this.downloading.values()]);
       this.log('stopped', { clean });
       await this.#changeConnection({ status: 'disconnected', reason: 'courier_stopped' }).catch(() => {});
@@ -1491,12 +1493,20 @@ export class Service {
     return this.exitCode;
   }
 
-  /** Stops right away. When the terminal closes, Windows gives a few seconds, so the connection closes immediately, without waiting for the cycle. */
-  stop() {
-    if (this.stopping) return;
+  /** Stops without hurry, because the owner asked or the account left `contacts.json`: `run` waits for the send in progress and only then closes the connection. */
+  finish() {
     this.stopping = true;
     this.abort.abort();
-    this.closing = this.engine.stop();
     this.wake?.();
+  }
+
+  /**
+   * Stops right away, also in the middle of `finish`. When the terminal closes, Windows gives a few seconds, so the connection closes immediately,
+   * without waiting for the cycle.
+   */
+  stop() {
+    if (this.closing) return;
+    this.finish();
+    this.closing = this.engine.stop();
   }
 }
