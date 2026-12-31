@@ -798,7 +798,8 @@ class Client:
 
     def read_replies(self) -> list[dict[str, Any]]:
         """New replies for this agent and project. Those the owner sent without saying who they were for also appear, unless
-        someone is listening to the inbox: then they belong only to that listener."""
+        someone is listening to the inbox: then they belong only to that listener. What `listen` already delivered, under this name or from the
+        inbox, does not come again: an order would be carried out twice. Whoever listens to a whole account only hands messages over, so it does not count."""
         seen = set(read_json(self._read_file(), []))
         general_taken = self._is_listening(self._listener(self._listen_reader(True)))
         by_account: dict[str, bool] = {}  # an account whose every message already goes to one listener
@@ -812,6 +813,8 @@ class Client:
                 by_account[account] = self._is_listening(self._listener(self._account_reader(account)))
             inbox_taken = general_taken or by_account[account]
             if not self._is_for(recipient, self._me()) and (recipient != "inbox" or inbox_taken):
+                continue
+            if (self.folder / "read" / f"{self._listen_reader(recipient == 'inbox')}.{x['id']}.json").exists():
                 continue
             new.append({**x, "to": "no clear recipient" if recipient == "inbox" else "any agent of the project" if recipient[0] == ANY_AGENT
                           else "you"})
