@@ -246,7 +246,7 @@ test('a conversation stalled by a file that will not download does not hold back
   x.zap.receive(OWNER, 'from the owner');
   await x.run();
   assert.deepEqual(x.replies().map((r) => r.text), ['from the owner']);
-  await x.run(3);
+  await x.run(4);
   assert.equal(last().text, 'behind the file');
 });
 
