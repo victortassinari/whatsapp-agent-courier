@@ -1339,6 +1339,18 @@ class CommandLine(Base):
                 core.Client("Codex", "demo", folder=self.folder).send_files([file])
             self.assertIs(type(e.exception), kind)
 
+    def test_what_expired_in_the_queue_can_be_seen(self) -> None:
+        self.assertIn("Nothing expired", self.run_cli("dropped").stdout)
+        base = {"tag": "#ab23", "type": "notice", "agent": "Codex", "project": "demo", "updated": 1_750_000_000_000}
+        for n, extra in enumerate(({"state": "expired", "reason": "expired"}, {"state": "sent"}, {"state": "refused", "reason": "x"},
+                                   {"state": "expired", "reason": "expired", "to": "team", "account": "telegram"})):
+            id_ = f"175000000000{n}-0123abcd"
+            core.write_json(self.folder / "receipts" / f"{id_}.json", {"id": id_, **base, **extra})
+        found = json.loads(self.run_cli("dropped", "--json").stdout)["dropped"]
+        self.assertEqual([(x["id"], x["to"], x["account"], x["project"]) for x in found],
+                         [("1750000000003-0123abcd", "team", "telegram", "demo"), ("1750000000000-0123abcd", "owner", "whatsapp", "demo")])
+        self.assertIn("#ab23: notice from Codex, project demo, to team", self.run_cli("dropped").stdout)
+
     def test_exit_codes_are_the_same_in_help_and_in_the_reference(self) -> None:
         import re
 

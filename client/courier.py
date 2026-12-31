@@ -10,6 +10,7 @@
   python courier.py listen --account telegram   (every message of one account, whoever it is for)
   python courier.py accounts [--json]            (the accounts and how each one is)
   python courier.py conversations [--json] [--account telegram]   (who can be written to, and what each person may do)
+  python courier.py dropped [--json]             (what was accepted and expired in the queue, without going out)
   python courier.py status
 
 notify, ask, send and speak take --to <alias> and --reply-to <id of a received message>, which quotes it and goes where it came from.
@@ -89,7 +90,8 @@ def main() -> int:
     n = sub.add_parser("accounts", help="the accounts: channel and state, without numbers")
     v = sub.add_parser("conversations", help="the conversations, and what each person in them may do")
     v.add_argument("--account", help="only the ones of this account")
-    for x in (n, v):
+    d = sub.add_parser("dropped", help="what was accepted and expired in the queue, without going out: who sent it, to whom and when, without the text")
+    for x in (n, v, d):
         x.add_argument("--json", action="store_true", help="for programs")
     sub.add_parser("read", help="new replies")
     sub.add_parser("status", help="courier status")
@@ -127,6 +129,11 @@ def main() -> int:
             else:
                 print("\n".join(f"{x['alias']}: {x['kind']}, account {x['account']}, project {', '.join(x['projects'])}: "
                                 + ", ".join(f"{p['alias']} ({'owner' if p['role'] == 'owner' else p['permission']})" for p in x["people"]) for x in found) or "No conversations yet.")
+            return 0
+        if args.command == "dropped":
+            found = client.dropped()
+            print(json.dumps({"dropped": found}, ensure_ascii=False) if args.json else
+                  "\n".join(f"{x['time']} {x['tag']}: {x['type']} from {x['agent']}, project {x['project']}, to {x['to']}" for x in found) or "Nothing expired in the queue.")
             return 0
         if args.command == "mark":
             client.mark(args.state, args.ids)

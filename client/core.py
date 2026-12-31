@@ -587,6 +587,18 @@ class Client:
             lines.append(f"{p['file']['name']}: {self._phrase(r, merged)}")
         return {"sent": sent_count == len(requests), "accepted": all(map(self._accepted, states)), "message": "\n".join(lines)}
 
+    def dropped(self) -> list[dict[str, Any]]:
+        """Requests that were accepted and then expired in the queue, newest first, while their receipts are kept. Whoever sent one was told that it would go
+        out later, and nobody was told that it did not. Without the text, which leaves the disk together with the request."""
+        folder, found = self.folder / "receipts", []
+        for name in sorted(os.listdir(folder), reverse=True) if folder.is_dir() else []:
+            r = read_json(folder / name) if name.endswith(".json") else None
+            if isinstance(r, dict) and r.get("state") == "expired":
+                found.append({"id": r.get("id"), "tag": r.get("tag"), "type": r.get("type"), "agent": r.get("agent"), "project": r.get("project"),
+                              "to": r.get("to") or self.owner_alias(), "account": r.get("account") or MAIN_ACCOUNT,
+                              "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((r.get("updated") or 0) / 1000))})
+        return found
+
     def _who_to_mention(self, text: str, mention: list[str], recipient: dict[str, str]) -> list[str]:
         """Aliases to mention after the audio: the ones asked for and each `@alias` written in the text. Only known people of that group."""
         conversation = next((x for x in self._raw_state().get("conversations") or [] if isinstance(x, dict) and x.get("alias") == recipient.get("to")), {})

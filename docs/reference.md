@@ -92,11 +92,12 @@ Before code 4 existed, those cases gave 2. A target that is not found gives 2, a
 ```bash
 python client/courier.py accounts --json
 python client/courier.py conversations --json --account telegram   # without --account, all of them
+python client/courier.py dropped --json                            # what exited with 3 and expired in the queue
 ```
 
 `accounts` gives, for each one, `id`, `channel`, `label`, `state` (`connected`, `disconnected`, which recovers by itself, `needs_pairing` or `off`), `reason`,
 `default`, `problem`, `sent_today` and `guests` (whether it talks to [people who are not registered](telegram.md#guests-people-who-are-not-registered)). `conversations` gives `alias` (what goes in `--to`), `label`, `kind` (`group` or `person`), `account`, `projects` (`*` is
-any project) and `people`, each with `alias`, `role` and `permission`. Neither has a number or a token. New fields may appear; these stay.
+any project) and `people`, each with `alias`, `role` and `permission`. `dropped` gives `id`, `tag`, `type`, `agent`, `project`, `to`, `account` and `time`, never the text. None has a number or a token. New fields may appear; these stay.
 
 ## Groups and other people
 
@@ -220,7 +221,7 @@ Create `config.json` in the data folder with only what you want to change. It ta
   content of files do not change.
 - The interval never goes below 10 seconds, even if the file asks for it.
 - `maxLength`: the longest text of one message, in characters, up to 3000. A longer one is refused.
-- A notice stuck in the queue for more than `expireHours` is dropped, with a receipt.
+- A notice stuck in the queue for more than `expireHours` is dropped, with a receipt. Nobody is told: `courier.py dropped` lists them, while the receipts are kept.
 
 ## Login
 
