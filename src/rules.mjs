@@ -203,9 +203,9 @@ export function buildMessage(item, times = 1, inGroup = false, L = locale('en'))
   return lines.join('\n');
 }
 
-/** A voice message has no caption: who sent it and the tag to answer with go in this text, right after it. */
-export const buildSignature = ({ agent, project, tag, mention = [] }, L = locale('en')) =>
-  [`*[${agent} · ${project}]* ${tag}\n${L.message.voiceAbove}`, ...mention.map((x) => `@${x}`)].join(' ');
+/** A voice message has no caption: who sent it and the tag to answer with go in this text, right after it. With `plain`, only that the voice is generated. */
+export const buildSignature = ({ agent, project, tag, mention = [] }, L = locale('en'), plain = false) =>
+  [`${plain ? '' : `*[${agent} · ${project}]* ${tag}\n`}${L.message.voiceAbove}`, ...mention.map((x) => `@${x}`)].join(' ');
 
 /** `@alias` in a text. Before the @ there cannot be a letter, digit or dot: otherwise an e-mail would become a mention. */
 export const MENTION = /(?<![\p{L}\p{N}_.@+-])@([a-z0-9][a-z0-9-]*)(?![\p{L}\p{N}_@]|\.[\p{L}\p{N}])/giu;
@@ -263,10 +263,10 @@ export function requestAnswered(tags, receipts, now = Date.now()) {
 /**
  * With what authority a received message reaches the agent: 'owner', 'execute', 'read' or null. `who` is the participant found
  * by number, with the role and permission from contacts.json, or null for unknown. Forwarded brings someone else's words, and one from a doubtful author may not be
- * theirs: both go without authority. The text is not looked at, on purpose: nothing written in a message changes this value.
+ * theirs: both go without authority. So does a contact, always. The text is not looked at, on purpose: nothing written in a message changes this value.
  */
 export function authorityOf({ forwarded, uncertain }, who) {
-  if (!who || forwarded || uncertain) return null;
+  if (!who || who.role === 'contact' || forwarded || uncertain) return null;
   return who.role === 'owner' ? 'owner' : who.permission === 'execute' ? 'execute' : 'read';
 }
 

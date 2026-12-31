@@ -12,6 +12,7 @@ import {
   DEFAULT_OWNER, MAIN_ACCOUNT, checkNewGroup, isGuest, moveGroup, numberDigest, readList, sameNumber, saveAccount, saveConversation, saveNewGroup, saveParticipant,
 } from './contacts.mjs';
 import { EngineError } from './engine.mjs';
+import { cleanRequest, contactRefusal, answerOf } from './outreach.mjs';
 import { ANSWER_WINDOW, GUEST_TEXT, Guests } from './guests.mjs';
 import {
   authorityOf, repeatKey, counterOfDay, localDay, inQuietHours, route, routeFromConversation, readConfig, buildMessage, buildSignature, waitReason,
@@ -59,9 +60,19 @@ const TEXTS = {
 };
 
 const NOT_DOWNLOADED = 'could not download it; see it on your phone';
+/** Longest text of a message being answered that goes along with the answer. */
+const QUOTED_TEXT = 4000;
+/** The file of the message being answered downloads apart from the file of the message itself. */
+const quotedSlot = (name) => `${name}#quoted`;
 
 const isAudio = (a) => !!a.file && a.mime?.startsWith('audio/');
+/** The audios of a message without a transcript, also those of the message it answers. */
+const audiosOf = (message) => [...message.attachments, ...(message.quoted?.attachments ?? [])].filter((a) => isAudio(a) && a.transcript === undefined && a.noTranscript === undefined);
 const digest = (...parts) => createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
+/** Someone outside has nothing to do with the names of the owner's agents and projects: only the words go to them, without signature or tag. */
+const isOutside = (conv) => conv?.type === 'guest' || isContact(conv);
+/** A person whom the owner allowed an agent to write to. */
+const isContact = (conv) => conv?.type === 'person' && conv.participants[0].role === 'contact';
 const tagsOf = (text) => text.toLowerCase().match(/#[a-z2-9]{4}(?![a-z0-9])/g) ?? [];
 
 /** All the receipts on disk, of every account. */
@@ -272,6 +283,7 @@ export class Service {
     // A passing disk failure must not bring down the courier or stop the rest of the cycle.
     if (this.#attempt('stop', () => this.#stopRequested())) { this.finish(); this.onStop(); return; }
     this.#attempt('contacts', () => this.#readContacts());
+    this.#attempt('contact_requests', () => this.#contactsIfAsked());
     this.#attempt('queue', () => this.#receiveRequests());
     this.#attempt('cleanup', () => this.#cleanup());
     this.#attempt('transcription', () => this.#transcribeNext());
@@ -686,7 +698,7 @@ export class Service {
     const { limits } = this.engine;
     if (!limits) return null;
     if (item.file.size > limits.upload) return 'file_too_large_for_bot';
-    return item.type === 'file' && buildMessage(item, 99, true, this.#L()).length > limits.caption ? 'caption_too_long' : null;
+    return item.type === 'file' && buildMessage(isOutside(this.#conv(item.to)) ? { ...item, plain: true } : item, 99, true, this.#L()).length > limits.caption ? 'caption_too_long' : null;
   }
 
   /** Explains in the receipts why the queue is stopped. */
@@ -764,8 +776,7 @@ export class Service {
     const signs = isSpeech && !!conv && conv.type !== 'guest';
     this.#receipt(item, 'sending', { attempts: receipt.attempts + 1, triedAt: this.now(), messageId, ...(item.replyTo ? { quoted: !!this.#quoteFor(item, conv) } : {}), ...(signs ? { signature: 'missing' } : {}) });
     const inGroup = conv?.type === 'group';
-    // A stranger has nothing to do with the names of the owner's agents and projects.
-    const plain = item.plain || conv?.type === 'guest';
+    const plain = item.plain || isOutside(conv);
     const { text, mentions } = this.engine.compose(buildMessage(plain ? { ...item, plain } : item, receipt.times, inGroup, this.#L()), inGroup ? conv.participants : [], (n) => this.addresses.canonical(n), { plain });
     const quote = this.#quoteFor(item, conv);
     const keepAlive = setInterval(() => { this.lastCycle = this.now(); }, 10_000);
@@ -806,7 +817,7 @@ export class Service {
   /**
    * Writes who sent the audio: right after it (`id`) or, on each cycle, for the ones left without. If it does not go out, tries again until expiry,
    * even after a restart. With a doubtful answer from the server, it does not repeat. A conversation that failed does not hold up the others. A
-   * reply that quotes the audio is linked by its id; one that quotes the signature, by the tag.
+   * reply that quotes the audio or the signature is linked by its id, and also by the tag, if the signature has one.
    */
   async #sign(id = null) {
     if (this.now() < this.pausedUntil) return;
@@ -823,10 +834,11 @@ export class Service {
       if (target === undefined) continue;
       if (!target) { this.#closeSignature(r, 'no_target'); continue; } // the conversation left contacts.json
       const keepAlive = setInterval(() => { this.lastCycle = this.now(); }, 10_000);
+      const messageId = this.engine.newId();
       let signal;
       try {
-        const { text, mentions } = this.engine.compose(buildSignature(r, this.#L()), conv.type === 'group' ? conv.participants : [], (n) => this.addresses.canonical(n));
-        signal = await this.engine.sendText(target, text, this.engine.newId(), mentions);
+        const { text, mentions } = this.engine.compose(buildSignature(r, this.#L(), isOutside(conv)), conv.type === 'group' ? conv.participants : [], (n) => this.addresses.canonical(n));
+        signal = await this.engine.sendText(target, text, messageId, mentions);
       } catch (e) {
         const times = failures.times + 1;
         const code = errorCode(e);
@@ -836,7 +848,7 @@ export class Service {
         if (code === 'disconnected') return;
         continue;
       } finally { clearInterval(keepAlive); }
-      this.#closeSignature(r, signal === 'refused' ? 'refused' : 'sent');
+      this.#closeSignature(r, signal === 'refused' ? 'refused' : 'sent', messageId);
       const counter = counterOfDay(readJson(this.c.counter), new Date(this.now()));
       writeJson(this.c.counter, { ...counter, sent: counter.sent + 1, lastSent: this.now() });
       return; // one per cycle
@@ -844,11 +856,11 @@ export class Service {
   }
 
   /** Writes on the receipt how the signature ended. One that reached nobody also goes to the log. */
-  #closeSignature(r, how) {
+  #closeSignature(r, how, messageId = null) {
     this.sendFailures.delete(`${r.id}/signature`);
     // Look again: the confirmation of the audio may have replaced the receipt during the wait.
     const current = this.receipts.find((x) => x.id === r.id);
-    if (current) this.#receipt(current, current.state, { reason: current.reason, updated: current.updated, signature: how });
+    if (current) this.#receipt(current, current.state, { reason: current.reason, updated: current.updated, signature: how, ...(messageId ? { signatureId: messageId } : {}) });
     if (how !== 'sent') this.log('signature_lost', { id: r.id, reason: how });
   }
 
@@ -1038,6 +1050,56 @@ export class Service {
     writeJson(path.join(this.c.outbox, `${id}.json`), { id, tag, type: 'notice', text, urgent: false, agent: 'Courier', ...extra });
   }
 
+  /**
+   * An agent asked to write to someone outside: the owner is asked, in their own conversation, with the number and the exact words. Nothing is saved
+   * in `contacts.json` and nothing goes to that person before the yes. The receipt of the question is what tells the agent.
+   */
+  #contactsIfAsked() {
+    if (this.account !== MAIN_ACCOUNT || !this.contacts) return;
+    for (const name of listJson(this.c.commands).filter((n) => /^contact-\d{13}-[0-9a-f]{8}\.json$/.test(n))) {
+      const file = path.join(this.c.commands, name);
+      const { data, busy } = readWithStatus(file);
+      if (busy) continue;
+      const id = name.slice('contact-'.length, -5);
+      const waiting = this.#contactRequests();
+      const config = this.config;
+      const asked = cleanRequest(data);
+      const question = asked && this.#L().service.contactQuestion({ ...asked, number: `+${asked.number}` });
+      const refusal = !asked ? 'unreadable_request' : contactRefusal(asked, { file: this.c.contacts, contacts: this.contacts, conversations: this.conversations, waiting, question, config });
+      const item = { id, tag: /^#[a-z2-9]{4}$/.test(data?.tag) ? data.tag : '#aaaa', type: 'question', text: question || '', urgent: false, agent: asked?.agent ?? 'Agent', project: asked?.project ?? 'no project' };
+      if (refusal) this.#receipt(item, 'refused', { created: this.now(), reason: refusal });
+      else {
+        writeJson(this.c.contactRequests, { ...waiting, [id]: { ...asked, at: this.now() } });
+        writeJson(path.join(this.c.outbox, `${id}.json`), { ...item, account: this.account });
+      }
+      fs.rmSync(file, { force: true });
+      this.log('contact_asked', { id, reason: refusal ?? '' });
+    }
+  }
+
+  /** The requests still waiting for the owner. After a day, a yes no longer counts. */
+  #contactRequests() {
+    return Object.fromEntries(Object.entries(readJson(this.c.contactRequests, {}) ?? {}).filter(([, x]) => this.now() - x.at < 86_400_000));
+  }
+
+  /** The owner answered the question about a contact. The request leaves the disk first: one yes is worth one contact, and one message. */
+  #contactAnswered(id, text) {
+    const waiting = this.#contactRequests();
+    const asked = Object.hasOwn(waiting, id) ? waiting[id] : null;
+    const answer = asked && answerOf(text);
+    if (!answer) return;
+    delete waiting[id];
+    writeJson(this.c.contactRequests, waiting);
+    this.log('contact_answered', { id, answer });
+    if (answer === 'no') return;
+    const { alias, number, name, project, agent, text: first } = asked;
+    const failed = contactRefusal(asked, { file: this.c.contacts, contacts: this.contacts, conversations: this.conversations, waiting, question: '', config: this.config })
+      ?? saveConversation(this.c.contacts, alias, { type: 'person', name, number: `+${number}`, project, permission: 'contact' })?.reason;
+    if (failed) { this.log('contact_not_saved', { reason: failed }); this.tellOwner(this.#L().service.contactFailed(name), { project: 'contacts', account: this.account }); return; }
+    this.#readContacts();
+    this.tellOwner(first, { agent, project, to: alias });
+  }
+
   /** Takes a notice of the courier itself back from the queue, without a trace. False if it already left, or is leaving. */
   withdraw(id) {
     const receipt = this.shared.receipts.find((r) => r.id === id);
@@ -1100,8 +1162,8 @@ export class Service {
       if (!('data' in read)) continue;
       const x = read.data;
       if (this.now() < x.after || stopped.has(x.conversation)) continue;
-      if (this.downloading.has(name) || this.now() < (this.downloadFailures.get(name)?.until ?? 0)) { stopped.add(x.conversation); continue; }
-      const wait = () => { stopped.add(x.conversation); if (!this.downloading.has(name)) this.stuck.add(x.conversation); };
+      if (this.#isDownloading(name) || this.now() < (this.downloadFailures.get(name)?.until ?? 0)) { stopped.add(x.conversation); continue; }
+      const wait = () => { stopped.add(x.conversation); if (!this.#isDownloading(name)) this.stuck.add(x.conversation); };
       try {
         if (!await this.#deliver(name, x)) wait();
         else this.deliveryFailures.delete(name);
@@ -1124,9 +1186,12 @@ export class Service {
     writeJson(this.c.seen, [...this.seen]);
     fs.rmSync(path.join(this.c.incoming, name), { force: true });
     this.downloaded.delete(name);
+    this.downloaded.delete(quotedSlot(name));
     this.downloadFailures.delete(name);
     return true;
   }
+
+  #isDownloading(name) { return this.downloading.has(name) || this.downloading.has(quotedSlot(name)); }
 
   /** Delivers a message. Returns false if it, and the following ones in the same conversation, need to wait. */
   async #deliver(name, x) {
@@ -1178,8 +1243,10 @@ export class Service {
     m.text = await replaceMentions(m.text, m.mentions, (jid, digits) => this.#mentionAlias(x.key.remoteJid, jid, digits, people));
     const attachments = m.media ? this.#attachmentsOf(name, x, msg, m.media) : [];
     if (!attachments) return false;
+    const quoted = m.quoted ? await this.#quotedBy(name, x, msg, m.quoted, people) : null;
+    if (m.quoted && !quoted) return false;
     if (!fs.existsSync(path.join(this.c.incoming, name))) return true; // deleted meanwhile
-    const authority = this.#writeReply(name, x, { m, conv, who, attachments, edited, uncertain: m.tampered });
+    const authority = this.#writeReply(name, x, { m, conv, who, attachments, quoted, edited, uncertain: m.tampered });
     this.#done(name, id, ...(editId ? [editId] : []));
     if (authority === 'owner') this.engine.chosen?.(x.key, msg);
     // Seen is for what arrived whole: if a file was missing, the person must not think everything is here.
@@ -1222,6 +1289,43 @@ export class Service {
     return true;
   }
 
+  /**
+   * The message being answered, for the agent to know what "this" is; null while its file is not here. What the courier kept is worth more than the
+   * copy that came along, which the app of whoever answers can fill as it likes: `verified` tells one from the other. `from` is `courier` for what
+   * an agent sent, with its name and project.
+   */
+  async #quotedBy(name, x, msg, q, people) {
+    const cut = (text) => ({ text: text.slice(0, QUOTED_TEXT), ...(text.length > QUOTED_TEXT ? { cut: true } : {}) });
+    const receipt = this.#sentAs(q.id);
+    const kept = receipt ? null : this.#keptMessage(x.conversation, q.id);
+    if (kept) {
+      const attachments = kept.attachments.map((a) => (a.file && !fs.existsSync(path.join(this.c.received, ...a.file.split('/'))) ? { error: 'the file was already deleted from this computer' } : a));
+      return { id: kept.id, from: kept.from, verified: true, ...cut(kept.text), attachments, ...(kept.forwarded ? { forwarded: true } : {}) };
+    }
+    const attachments = q.media ? this.#attachmentsOf(name, { ...x, key: { remoteJid: x.key.remoteJid, id: q.id, fromMe: q.mine, ...(q.author ? { participant: q.author } : {}) } }, msg, q.media, quotedSlot(name)) : [];
+    if (!attachments) return null;
+    const text = await replaceMentions(q.text, q.mentions, (jid, digits) => this.#mentionAlias(x.key.remoteJid, jid, digits, people));
+    const mine = !!receipt || q.mine;
+    return {
+      id: null, from: mine ? 'courier' : (q.author && await this.#mentionAlias(x.key.remoteJid, q.author, null, people)) || 'unknown', verified: false, ...cut(text), attachments,
+      ...(receipt ? { tag: receipt.tag, agent: receipt.agent, project: receipt.project } : {}),
+    };
+  }
+
+  /**
+   * What the courier delivered of a message of this conversation, by the id the server gave it; the last version, if it was edited. Null if it is not
+   * kept, or if two people used the same id: then there is no telling whose it is.
+   */
+  #keptMessage(conversation, messageId) {
+    const found = Object.entries(readJson(this.c.quotes, {}) ?? {}).filter(([, q]) => q.conversation === conversation && q.id === messageId)
+      .map(([id]) => readJson(path.join(this.c.replies, `${id}.json`)) ?? readJson(path.join(this.c.transcribe, `${id}.json`)))
+      .filter((r) => r && !r.uncertain && !r.courierNote);
+    return new Set(found.map((r) => r.from)).size === 1 ? found.at(-1) : null;
+  }
+
+  /** The request that went out as this message, or whose signature did. */
+  #sentAs(messageId) { return messageId ? this.receipts.find((r) => [r.messageId, r.signatureId].includes(messageId)) : undefined; }
+
   /** Alias of whoever was mentioned: from the conversation, `courier` for our account, or null. `jid` is null for what was written by hand. */
   async #mentionAlias(conversation, jid, digits, people) {
     const { me } = this.engine;
@@ -1232,31 +1336,34 @@ export class Service {
   }
 
   /** Saves the message for the agents, and returns its authority. With `notice`, the courier is reporting something, and nobody said anything. */
-  #writeReply(name, x, { m = null, notice = null, conv = this.conversations.find((c) => c.alias === x.conversation) ?? null, who = null, attachments = [], edited = false, uncertain = false, id = name.slice(0, -5).split('-')[1] }) {
+  #writeReply(name, x, { m = null, notice = null, conv = this.conversations.find((c) => c.alias === x.conversation) ?? null, who = null, attachments = [], quoted: answered = null, edited = false, uncertain = false, id = name.slice(0, -5).split('-')[1] }) {
     // It crashed after saving the reply and before marking as seen: do not save again.
     if ([...listJson(this.c.replies), ...listJson(this.c.transcribe)].some((n) => n.endsWith(`-${id}.json`))) return null;
     const listeners = listJson(this.c.listeners).map((n) => readJson(path.join(this.c.listeners, n))).filter((o) => o?.agent);
-    const quoted = m?.quoted && this.receipts.find((r) => r.messageId && r.messageId === m.quoted.id);
+    const quoted = m?.quoted && this.#sentAs(m.quoted.id);
     const mentioned = !!m?.mentionsMe && conv?.type === 'group';
     const line = {
       // After the mention comes the agent's name, if any: "@courier codex: stop".
       text: mentioned ? m.text.replace(/^\s*@\S+\s*/, '') : m?.text ?? '',
-      tags: [...new Set([...tagsOf(m?.text ?? ''), ...(quoted ? [quoted.tag] : tagsOf(m?.quoted?.text ?? ''))])],
+      // A contact never sees a tag: a `#word` of theirs is only a word.
+      tags: isContact(conv) ? (quoted ? [quoted.tag] : []) : [...new Set([...tagsOf(m?.text ?? ''), ...(quoted ? [quoted.tag] : tagsOf(m?.quoted?.text ?? ''))])],
     };
     const authority = m ? authorityOf({ forwarded: m.forwarded, uncertain }, who) : null;
     const unlinked = { inReplyTo: null, to: conv ? routeFromConversation(line, conv, false, [], []).to : 'inbox' };
-    const { inReplyTo, to } = !m ? unlinked : conv ? routeFromConversation(line, conv, !!authority, this.receipts, listeners, this.now())
+    const { inReplyTo, to } = !m ? unlinked : conv ? routeFromConversation(line, conv, !!authority || who?.role === 'contact', this.receipts, listeners, this.now())
       : route(line, this.receipts.filter((r) => this.#toOwner(r.to)), listeners, this.now());
     this.lastReply = Math.max(this.now(), (this.lastReply ?? 0) + 1);
     const next = `${this.lastReply}-${id}`;
     // Audio waits for transcription outside the queue: text that comes later is delivered ahead of it, and the audios of a conversation keep
     // their order among themselves.
-    const wait = attachments.some(isAudio) && this.config.transcription;
-    if (!wait) for (const a of attachments.filter(isAudio)) a.noTranscript = 'no transcription command configured';
+    const audios = audiosOf({ attachments, quoted: answered });
+    const wait = audios.length > 0 && this.config.transcription;
+    if (!wait) for (const a of audios) a.noTranscript = 'no transcription command configured';
     writeJson(path.join(wait ? this.c.transcribe : this.c.replies, `${next}.json`), {
       id: next, received: this.now(), inReplyTo, tag: this.receipts.find((r) => r.id === inReplyTo)?.tag ?? null, to,
       text: notice ?? (m.text || (attachments.length ? '' : TEXTS.noText)),
       attachments,
+      ...(answered ? { quoted: answered } : {}),
       // The owner's conversation outside the primary account goes by that account's alias, so an answer finds its way back. When a conversation
       // already has that name, `owner@account` is nobody's target: the answer goes with `--reply-to`.
       conversation: conv ? x.conversation : this.primary ? this.owner : this.names[0] ?? `owner@${this.account}`,
@@ -1275,6 +1382,8 @@ export class Service {
     const receipt = inReplyTo && this.receipts.find((r) => r.id === inReplyTo);
     if (receipt && !receipt.answered) this.#receipt(receipt, receipt.state, { answered: this.now(), reason: receipt.reason });
     this.log('reply', { linked: !!inReplyTo });
+    // Only words of the owner, new, in their own conversation, and about that question: quoted or with its tag, never by guess.
+    if (authority === 'owner' && !conv && !edited && inReplyTo && line.tags.length) this.#attempt('contact_answer', () => this.#contactAnswered(inReplyTo, line.text));
     return authority;
   }
 
@@ -1291,8 +1400,8 @@ export class Service {
   }
 
   /** The list for the reply, or null while the file is not here. The download starts here and goes on apart: only its own conversation waits for it. */
-  #attachmentsOf(name, x, msg, { content, name: suggested, size }) {
-    const ready = this.downloaded.get(name);
+  #attachmentsOf(name, x, msg, { content, name: suggested, size }, slot = name) {
+    const ready = this.downloaded.get(slot);
     if (ready) return ready;
     const configured = this.config.files.receivedMB;
     const limit = Math.min(configured, this.engine.limits?.download ?? Infinity);
@@ -1305,9 +1414,9 @@ export class Service {
       return [{ error: NOT_DOWNLOADED }];
     }
     if (this.downloading.size >= MAX_DOWNLOADS) return null;
-    this.downloading.set(name, this.#download(name, x, msg, { content, suggested, limit, big })
+    this.downloading.set(slot, this.#download(name, x, msg, { content, suggested, limit, big }, slot)
       .catch((e) => this.log('passing_failure', { where: 'download', code: errorCode(e) }))
-      .finally(() => { this.downloading.delete(name); this.fileEnded = true; }));
+      .finally(() => { this.downloading.delete(slot); this.fileEnded = true; }));
     return null;
   }
 
@@ -1327,26 +1436,30 @@ export class Service {
     if (!conversation) this.downloadFailures.clear();
   }
 
-  /** Downloads the file of a message and leaves the list for the reply in `downloaded`; or nothing, to try again later. */
-  async #download(name, x, msg, { content, suggested, limit, big }) {
-    const temporary = path.join(this.c.incoming, `${name}.part.tmp`);
+  /**
+   * Downloads the file of a message and leaves the list for the reply in `downloaded`; or nothing, to try again later. The file of the message being
+   * answered (another `slot`) has a single try: an old one may no longer be on the server, and the answer must not wait for it.
+   */
+  async #download(name, x, msg, { content, suggested, limit, big }, slot = name) {
+    const temporary = path.join(this.c.incoming, `${name}${slot === name ? '' : '.quoted'}.part.tmp`);
     try {
       await this.engine.download({ key: x.key, msg }, content, temporary, limit);
       if (!fs.existsSync(path.join(this.c.incoming, name))) return; // deleted during the download
       const a = keepReceived(temporary, suggested, { received: this.c.received, day: localDay(new Date(this.now())), label: this.engine.label });
       this.log('attachment_received', { type: a.type, bytes: a.size }); // no file name
-      this.downloaded.set(name, [a]);
+      this.downloaded.set(slot, [a]);
       this.#forgetDownloadFailures(x.conversation);
     } catch (e) {
-      if (e.code === 'too_large') { this.downloaded.set(name, [big]); return; }
+      if (e.code === 'too_large') { this.downloaded.set(slot, [big]); return; }
       if (!this.connected || this.stopping) {
         this.stuck.add(x.conversation);
         if (this.stopping) return;
         // Not a failure of the file. But a connection that comes back only to fall again would hold the conversation forever.
         const drops = this.#addToRow(this.downloadRows.drops, x);
-        if (drops.times >= 3 && drops.last - drops.first >= OFFLINE_TIMEOUT) this.downloaded.set(name, [{ error: NOT_DOWNLOADED }]);
+        if (drops.times >= 3 && drops.last - drops.first >= OFFLINE_TIMEOUT) this.downloaded.set(slot, [{ error: NOT_DOWNLOADED }]);
         return;
       }
+      if (slot !== name) { this.log('quoted_not_downloaded', { code: errorCode(e) }); this.downloaded.set(slot, [{ error: NOT_DOWNLOADED }]); return; }
       const times = (this.downloadFailures.get(name)?.times ?? 0) + 1;
       this.log('attachment_not_downloaded', { code: errorCode(e), times });
       const { first, last } = this.#addToRow(this.downloadRows.failures, x);
@@ -1431,7 +1544,7 @@ export class Service {
         // It crashed after delivering and before removing from the wait.
         if (!message || fs.existsSync(path.join(this.c.replies, name))) { fs.rmSync(path.join(this.c.transcribe, name), { force: true }); continue; }
         taken.push({ name, message });
-        audios += message.attachments.filter(isAudio).length;
+        audios += audiosOf(message).length;
       }
       if (!taken.length) return;
       for (const { name } of taken) this.beingTranscribed.add(name);
@@ -1451,7 +1564,7 @@ export class Service {
   get transcribing() { return Promise.all(this.transcriptions); }
 
   async #transcribe(taken) {
-    const audios = taken.flatMap(({ message }) => message.attachments.filter(isAudio));
+    const audios = taken.flatMap(({ message }) => audiosOf(message));
     const { transcription } = this.config;
     const results = transcription ? await transcribeAll(transcription, audios.map((a) => path.join(this.c.received, ...a.file.split('/'))), this.abort.signal)
       : audios.map(() => ({ error: 'no transcription command configured' }));

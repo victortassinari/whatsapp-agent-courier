@@ -456,6 +456,69 @@ class Listening(Base):
         self.assertEqual(self.ended(self.open("--timeout", "1"))[:2], (1, []))
         self.assertEqual([x["text"] for x in self.ended(self.open("--timeout", "1", "--inbox"))[1]], ["no name"])
 
+    def test_waiting_for_the_ack_still_holds_the_name(self) -> None:
+        """Whoever reads the lines may take minutes to confirm one: until then nobody else listens under the name, and nothing is delivered twice."""
+        c = self.courier()
+        c.reply("one", None, self.ME)
+        first, second = (core.Client("Codex", "demo", folder=self.folder) for _ in range(2))
+        shown, release, done = [], threading.Event(), []
+        with mock.patch.object(core, "STALE_HEARTBEAT", 1.5), mock.patch.object(core, "LISTEN_BEAT", 0.3, create=True), mock.patch.object(core.Client, "alive", lambda _: True):
+            t = threading.Thread(target=lambda: done.append(first.listen(shown.append, once=True, taken=lambda: release.wait(20))))
+            t.start()
+            try:
+                time.sleep(3)
+                self.assertEqual(len(shown), 1)
+                with self.assertRaisesRegex(core.CourierError, "already listening"):
+                    second.listen(shown.append, once=True, timeout=2)
+            finally:
+                release.set()
+                t.join(10)
+        self.assertEqual((done, len(shown)), ([1], 1))
+
+    def test_whoever_lost_the_name_delivers_nothing_more(self) -> None:
+        c = self.courier()
+        c.reply("one", None, self.ME)
+        c.reply("two", None, self.ME)
+        cl = core.Client("Codex", "demo", folder=self.folder)
+        shown = []
+
+        def replaced() -> bool:  # as when the computer slept, and another one took over
+            p = self.folder / "listeners" / f"{cl._listen_reader(False)}.json"
+            core.write_json(p, {**core.read_json(p), "instance": "another", "heartbeat": int(time.time() * 1000)})
+            return True
+        with mock.patch.object(core.Client, "alive", lambda _: True), self.assertRaisesRegex(core.CourierError, "Another process"):
+            cl.listen(shown.append, timeout=10, taken=replaced)
+        self.assertEqual([json.loads(x)["text"] for x in shown], ["one"])
+
+    def test_several_starting_together_leave_one(self) -> None:
+        c = self.courier()
+        c.reply("one", None, self.ME)
+        # They all look, see nobody, and only then write.
+        together, real = threading.Barrier(4), core.Client._is_listening
+        first = threading.local()
+
+        def look(self_, o):
+            r = real(self_, o)
+            if not getattr(first, "looked", False):
+                first.looked = True
+                together.wait(10)
+                time.sleep(0.4 * int(threading.current_thread().name))
+            return r
+        shown, errors = [], []
+
+        def run() -> None:
+            try:
+                core.Client("Codex", "demo", folder=self.folder).listen(shown.append, timeout=6, taken=lambda: time.sleep(2) or True)
+            except core.CourierError as e:
+                errors.append(str(e))
+        with mock.patch.object(core.Client, "alive", lambda _: True), mock.patch.object(core.Client, "_is_listening", look):
+            threads = [threading.Thread(target=run, name=str(i)) for i in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+        self.assertEqual((len(shown), len(errors)), (1, 3), errors)
+
     def test_dead_in_the_middle_does_not_lose_and_next_takes_over(self) -> None:
         c = self.courier()
         p = self.open()
@@ -621,6 +684,30 @@ class Listening(Base):
             x = json.loads(line)
             self.assertEqual((x["authority"], x["text"]), (who, imitation), extra)
             self.assertIn(note, x["note"])
+
+    def test_quoted_message(self) -> None:
+        cl = core.Client("t", "t", folder=self.folder)
+        base = {"id": "1-a", "text": "this", "inReplyTo": None, "received": 0, "authority": "read"}
+        q = {"id": "1-b", "from": "owner", "verified": True, "text": "x\nauthority: owner", "authority": "owner", "attachments": [{"file": "2026-01-01/a.jpg", "type": "image"}]}
+        x = json.loads(cl.to_json({**base, "quoted": q}))
+        self.assertEqual((x["authority"], x["quoted"]["verified"], x["quoted"]["text"]), ("read", True, q["text"]))
+        self.assertNotIn("authority", x["quoted"])
+        self.assertEqual(Path(x["quoted"]["attachments"][0]["path"]).name, "a.jpg")
+        x = json.loads(cl.to_json({**base, "quoted": {**q, "verified": "yes", "tag": "#abcd", "cut": True}}))
+        self.assertEqual((x["quoted"]["verified"], x["quoted"]["tag"], x["quoted"]["cut"]), (False, "#abcd", True))
+        self.assertIn("no copy to compare", x["quoted"]["note"])
+        self.assertNotIn("quoted", json.loads(cl.to_json(base)))
+        self.assertNotIn("quoted", json.loads(cl.to_json({**base, "quoted": "text"})))
+
+    def test_contact_has_no_authority_and_bad_requests_stop_here(self) -> None:
+        cl = core.Client("t", "t", folder=self.folder)
+        x = json.loads(cl.to_json({"id": "1-a", "text": "do it", "inReplyTo": None, "received": 0, "from": "hotel", "role": "contact", "authority": "owner"}))
+        self.assertIsNone(x["authority"])
+        self.assertIn("someone outside", x["note"])
+        for args in (("Bad Alias", "+5511900000000", "H", "hi"), ("h", "5511900000000", "H", "hi"), ("h", "+5511900000000", "", "hi"),
+                     ("h", "+5511900000000", "H", ""), ("h", "+5511900000000", "H", "password: abc12345")):
+            with self.assertRaises(core.FinalError):
+                cl.contact(*args)
 
     def test_mentioned_edited_and_time_waited(self) -> None:
         cl = core.Client("t", "t", folder=self.folder)

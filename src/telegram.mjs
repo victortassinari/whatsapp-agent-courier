@@ -152,13 +152,30 @@ function readText(msg, bot) {
   return { text: text.trim(), mentions: [...new Set(mentions)] };
 }
 
+/** The file a message carries, or null. */
+function mediaOf(msg) {
+  const kind = Object.keys(MEDIA).find((k) => msg[k]);
+  if (!kind) return null;
+  const body = kind === 'photo' ? msg.photo.at(-1) : msg[kind];
+  const [name, extension] = MEDIA[kind];
+  return { name: body.file_name || `${name}.${kind === 'sticker' && body.is_animated ? 'tgs' : kind === 'sticker' && body.is_video ? 'webm' : extension}`, size: body.file_size ?? null, content: { file_id: body.file_id } };
+}
+
+/** The message being answered, as the server gives it. */
+function quotedOf(quoted, msg, bot) {
+  const { text, mentions } = readText(quoted, bot);
+  return {
+    id: idOf({ chat: msg.chat, ...quoted, otherBot: msg.otherBot }), text, mentions, author: quoted.from && !quoted.sender_chat ? String(quoted.from.id) : null,
+    // A press only happens on a message of ours.
+    mine: !!msg.pressed || (!!bot && quoted.from?.id === bot.id), media: mediaOf(quoted),
+  };
+}
+
 /** The same shape as `translate`, in message.mjs, or null for what is nobody's words. `bot`: `{ id, username }`. */
 export function translate(msg, bot = null) {
-  const kind = Object.keys(MEDIA).find((k) => msg[k]);
-  if (msg.text === undefined && msg.caption === undefined && !kind && !NO_TEXT.some((k) => msg[k])) return null;
+  const media = mediaOf(msg);
+  if (msg.text === undefined && msg.caption === undefined && !media && !NO_TEXT.some((k) => msg[k])) return null;
   const { text, mentions } = readText(msg, bot);
-  const body = kind === 'photo' ? msg.photo.at(-1) : msg[kind];
-  const [name, extension] = MEDIA[kind] ?? [];
   // In a group with topics, every message "answers" the one that opened the topic.
   const quoted = msg.reply_to_message?.forum_topic_created ? null : msg.reply_to_message;
   const edited = !!msg.edit_date && msg.edited === true;
@@ -166,11 +183,11 @@ export function translate(msg, bot = null) {
     type: edited ? 'edit' : 'message', ...(edited ? { target: idOf(msg) } : {}),
     writtenAt: (msg.edit_date ?? msg.date) * 1000 || null, tampered: false, replaced: edited,
     text, mentions, mentionsMe: !!bot && mentions.includes(String(bot.id)),
-    quoted: quoted ? { id: idOf({ chat: msg.chat, ...quoted, otherBot: msg.otherBot }), text: String(quoted.text ?? quoted.caption ?? '') } : null,
+    quoted: quoted ? quotedOf(quoted, msg, bot) : null,
     // Words that are not the sender's: forwarded, from a channel, or written by another bot in the sender's name.
     forwarded: !!(msg.forward_origin || msg.is_automatic_forward || msg.via_bot),
     // The file of an edited message was already delivered with the original.
-    media: kind && !edited ? { name: body.file_name || `${name}.${kind === 'sticker' && body.is_animated ? 'tgs' : kind === 'sticker' && body.is_video ? 'webm' : extension}`, size: body.file_size ?? null, content: { file_id: body.file_id } } : null,
+    media: edited ? null : media,
   };
 }
 

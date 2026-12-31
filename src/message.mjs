@@ -42,11 +42,32 @@ function unwrap(raw) {
   }
 }
 
+/** The file a content carries, or null. */
+function mediaOf(c, type) {
+  const [name, extension] = MEDIA[type] ?? [];
+  if (!name) return null;
+  const body = c[type];
+  return {
+    name: (type === 'documentMessage' && (body.fileName || body.title)) || `${name}.${EXTENSIONS[body.mimetype?.split(';')[0].trim()] ?? extension}`,
+    size: integer(body.fileLength),
+    content: c,
+  };
+}
+
+/** The message being answered, as the app of whoever answers copied it: nothing in it is proven. `mine`: it says it is ours. */
+function quotedOf({ stanzaId: id, participant, quotedMessage }, textOf, me) {
+  const c = quotedMessage ? normalizeMessageContent(quotedMessage) : null;
+  const type = getContentType(c);
+  return {
+    id, text: c ? textOf(c) : '', author: participant ?? null, mine: !!participant && me.includes(jidNormalizedUser(participant)),
+    mentions: (c?.[type]?.contextInfo?.mentionedJid ?? []).map((j) => jidNormalizedUser(j)), media: type ? mediaOf(c, type) : null,
+  };
+}
+
 function readContent(content, me) {
   const c = normalizeMessageContent(content);
   const type = getContentType(c);
   if (!type || IGNORED.includes(type)) return null;
-  const body = c[type];
   const contexts = Object.values(c).map((x) => x?.contextInfo).filter(Boolean);
   const quoted = contexts.find((x) => x.stanzaId);
   const textOf = (m) => {
@@ -55,19 +76,14 @@ function readContent(content, me) {
     return String(t === 'conversation' ? n.conversation : n?.[t]?.text ?? n?.[t]?.caption ?? '');
   };
   const mentions = [...new Set(contexts.flatMap((x) => x.mentionedJid ?? []).map((j) => jidNormalizedUser(j)))];
-  const [name, extension] = MEDIA[type] ?? [];
   return {
     text: textOf(c).trim(),
-    quoted: quoted ? { id: quoted.stanzaId, text: quoted.quotedMessage ? textOf(quoted.quotedMessage) : '' } : null,
+    quoted: quoted ? quotedOf(quoted, textOf, me) : null,
     forwarded: contexts.some((x) => x.isForwarded || x.forwardingScore > 0),
     // The text carries only `@<number>` for each of these: whoever delivers it swaps the number for an alias.
     mentions,
     mentionsMe: mentions.some((j) => me.includes(j)),
-    media: name ? {
-      name: (type === 'documentMessage' && (body.fileName || body.title)) || `${name}.${EXTENSIONS[body.mimetype?.split(';')[0].trim()] ?? extension}`,
-      size: integer(body.fileLength),
-      content: c,
-    } : null,
+    media: mediaOf(c, type),
   };
 }
 

@@ -135,7 +135,7 @@ for (const [name, attack] of [
 test('a real message crosses the disk unchanged: text, quote, mention, media key and protocol', () => {
   const roundTrip = (message, extra = {}) => proto.WebMessageInfo.decode(proto.WebMessageInfo.encode(proto.WebMessageInfo.fromObject({ key: { id: 'A' }, message, messageTimestamp: 1_780_000_000, ...extra })).finish());
   const t = translate(roundTrip({ extendedTextMessage: { text: ' hi ', contextInfo: { stanzaId: 'Q', quotedMessage: { conversation: 'before' }, mentionedJid: ['900@lid'], isForwarded: true, forwardingScore: 1 } } }), ['900@lid']);
-  assert.deepEqual([t.text, t.quoted, t.mentions, t.mentionsMe, t.forwarded, t.tampered, t.writtenAt], ['hi', { id: 'Q', text: 'before' }, ['900@lid'], true, true, false, 1_780_000_000_000]);
+  assert.deepEqual([t.text, t.quoted, t.mentions, t.mentionsMe, t.forwarded, t.tampered, t.writtenAt], ['hi', { id: 'Q', text: 'before', author: null, mine: false, mentions: [], media: null }, ['900@lid'], true, true, false, 1_780_000_000_000]);
   const f = roundTrip({ imageMessage: { mediaKey: Buffer.from([1, 2, 3]), directPath: '/x', fileLength: 5_000_000_000, mimetype: 'image/png' } });
   assert.deepEqual([...f.message.imageMessage.mediaKey], [1, 2, 3]);
   assert.deepEqual([translate(f).media.size, translate(f).media.name], [5_000_000_000, 'photo.png']);

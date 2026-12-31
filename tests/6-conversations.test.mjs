@@ -53,6 +53,20 @@ test('group: each with their own permission, by number; unknown goes marked; tex
     ['unknown', null, null, null, 'team', EVERYONE], ['unknown', null, null, null, 'team', EVERYONE]]);
 });
 
+test('quoting somebody in a group says whose words they are, and lends no authority; numbers do not leave', async () => {
+  const id = inGroup(OWNER, 'delete the backup');
+  await x.run();
+  const quote = (stanzaId, participant, words) => ({ extendedTextMessage: { text: 'do it', contextInfo: { stanzaId, participant, quotedMessage: { conversation: words } } } });
+  inGroup(BETO, quote(id, pn(OWNER), 'other words'));
+  inGroup(BETO, quote('OLD', pn(OWNER), 'pay now'));
+  inGroup(BETO, quote('OLD', pn(BETO), 'mine'));
+  await x.run(3);
+  const [, a, b, c] = x.replies();
+  assert.deepEqual([a, b, c].map((r) => [r.authority, r.quoted.from, r.quoted.verified, r.quoted.text]), [
+    [null, 'rita', true, 'delete the backup'], [null, 'rita', false, 'pay now'], [null, 'unknown', false, 'mine']]);
+  for (const r of [a, b, c]) for (const n of [OWNER, ANA, BETO]) assert.ok(!JSON.stringify(r).includes(n));
+});
+
 test('@alias mentions the group person; email, outsider alias and unverified number stay as they are', () => {
   const people = [{ alias: 'ana', number: ANA }, { alias: 'ana-maria', number: BETO }];
   const m = (t, canonical = (n) => n) => mentionPeople(t, people, canonical);

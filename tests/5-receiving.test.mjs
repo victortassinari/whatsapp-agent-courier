@@ -121,6 +121,63 @@ test('a forwarded message arrives without authority; a quote stays out of the te
   assert.equal(r[1].forwarded, true);
 });
 
+test('a quoted message goes along with the answer: as the courier kept it, or as a copy that proves nothing', async () => {
+  const quote = (text, id, more = {}) => ({ extendedTextMessage: { text, contextInfo: { stanzaId: id, participant: pn(OWNER), quotedMessage: { conversation: 'altered copy' }, ...more } } });
+  const first = x.zap.receive(OWNER, 'the original words');
+  await x.run();
+  x.zap.receive(OWNER, quote('do this', first));
+  await x.run();
+  const [kept, answer] = x.replies();
+  assert.deepEqual(answer.quoted, { id: kept.id, from: kept.from, verified: true, text: 'the original words', attachments: [] });
+  assert.deepEqual([answer.text, answer.authority], ['do this', 'owner']);
+
+  // Older than what the courier keeps: only the copy.
+  x.zap.receive(OWNER, quote('and this?', 'OLD1'));
+  await x.run();
+  assert.deepEqual(x.replies().at(-1).quoted, { id: null, from: kept.from, verified: false, text: 'altered copy', attachments: [] });
+
+  // Of an agent: who sent it.
+  const p = x.request('it is done', { agent: 'Codex' });
+  await x.run();
+  x.zap.receive(OWNER, quote('undo it', x.zap.sent.at(-1).id, { quotedMessage: { conversation: 'x'.repeat(5000) } }));
+  await x.run();
+  const { quoted } = x.replies().at(-1);
+  assert.deepEqual([quoted.from, quoted.verified, quoted.tag, quoted.agent, quoted.project, quoted.cut, quoted.text.length], ['courier', false, p.tag, 'Codex', 'demo', true, 4000]);
+  x.zap.receive(OWNER, 'no quote');
+  await x.run();
+  assert.ok(!('quoted' in x.replies().at(-1)));
+});
+
+test('a quoted file: the one already kept, or a new download; if it is gone, the answer arrives all the same', async () => {
+  const photo = (directPath) => ({ imageMessage: { directPath, fileLength: directPath.length, mimetype: 'image/jpeg', caption: 'look' } });
+  const quote = (text, id, quotedMessage) => ({ extendedTextMessage: { text, contextInfo: { stanzaId: id, participant: pn(OWNER), quotedMessage } } });
+  const id = x.zap.file(OWNER, 'image', 'photo-one', { mime: 'image/jpeg', caption: 'look' });
+  await x.run(3);
+  const [original] = x.replies();
+  const { downloads } = x.zap;
+  x.zap.receive(OWNER, quote('what is this?', id, photo('photo-one')));
+  await x.run(2);
+  assert.deepEqual(x.replies().at(-1).quoted.attachments, original.attachments);
+  assert.equal(x.zap.downloads, downloads, 'it is not downloaded again');
+
+  x.zap.receive(OWNER, quote('and this?', 'OLD2', photo('photo-two')));
+  await x.run(3);
+  const old = x.replies().at(-1);
+  assert.deepEqual([old.text, old.attachments, old.quoted.text], ['and this?', [], 'look']);
+  assert.equal(fs.readFileSync(path.join(x.c.received, ...old.quoted.attachments[0].file.split('/')), 'utf8'), 'photo-two');
+
+  x.zap.receive(OWNER, quote('still there?', 'OLD3', photo('offline')));
+  await x.run(3);
+  const gone = x.replies().at(-1);
+  assert.equal(gone.text, 'still there?');
+  assert.match(gone.quoted.attachments[0].error, /could not download/);
+
+  fs.rmSync(path.join(x.c.received, ...original.attachments[0].file.split('/')));
+  x.zap.receive(OWNER, quote('again', id, photo('photo-one')));
+  await x.run(2);
+  assert.match(x.replies().at(-1).quoted.attachments[0].error, /already deleted/);
+});
+
 test('plain: only the text goes out, exactly as requested; quoting the message sends the reply to whoever sent it; in a group, to another person and on a question it is refused', async () => {
   const code = '00020126\tAbC  *x* #k7mn 5303986';
   const p = x.request(code, { plain: true, agent: 'Codex' });
