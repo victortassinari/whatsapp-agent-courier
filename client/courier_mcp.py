@@ -16,7 +16,7 @@ from typing import Any
 
 from core import LABEL, NOT_SURE, Client, CourierError, listen_command, agent_name, project_name
 
-SERVER = {"name": "whatsapp-agent-courier", "version": "1.0.0"}
+SERVER = {"name": "whatsapp-agent-courier", "version": "1.1.0"}
 NEW_VERSION = "2026-07-28"
 VERSIONS = [NEW_VERSION, "2025-11-25", "2025-06-18"]
 META = "io.modelcontextprotocol/"
