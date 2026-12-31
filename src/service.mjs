@@ -33,8 +33,13 @@ const MAX_FAILURES = 5;
 const PATIENCE = 5000;
 /** Files being downloaded at once, each of another conversation. */
 const MAX_DOWNLOADS = 3;
-/** A file that does not download is tried again for this long, waiting 5 seconds, then 10, 20... The rest of the conversation waits with it, so not for more. */
+/**
+ * A file that does not download is tried again for this long, waiting 5 seconds, then 10, 20... The rest of the conversation waits with it, so not
+ * for more: the time is of the conversation, and past it each of the next files has a single try.
+ */
 const DOWNLOAD_TIMEOUT = 2 * 60_000;
+/** Nobody looked for this long: the computer was suspended. What waits for the network starts counting again. */
+const SUSPENDED = 2 * 60_000;
 /** Without a connection there is no trying: after this long the text is delivered without its file. */
 const OFFLINE_TIMEOUT = 10 * 60_000;
 /** The client writes the files of one request in a row. If some do not show up in this time (it crashed halfway), the others go without them. */
@@ -78,6 +83,7 @@ export class Service {
     Object.assign(this, { c, engine, log, notify, say, now, onCode, pairRequested: pair, targetRequested: saveTarget, account, save, onStop, patience });
     this.started = now();
     this.lastCycle = now();
+    this.awake = 0; // when the computer came back from being suspended
     this.everConnected = before.everConnected === true;
     // A drop that crosses a restart keeps the time it started.
     this.connection = { status: 'disconnected', reason: 'opening', since: (before.connection?.status === 'disconnected' && before.connection.since) || now() };
@@ -93,8 +99,9 @@ export class Service {
     this.stuck = new Set(); // conversations whose turn failed: tried again on the next cycle, never at once
     this.downloading = new Map(); // name of the message -> its download in progress
     this.downloaded = new Map(); // name of the message -> its attachments, until it is delivered
-    this.downloadFailures = new Map(); // name of the message -> { first, times, until }
-    this.downloadDrops = new Map(); // name of the message -> { first, times }: the connection fell during its download
+    this.downloadFailures = new Map(); // name of the message -> { times, until }
+    // Conversation -> { first, last, times }: failures in a row, of any file of it. `drops` are the ones where the connection fell.
+    this.downloadRows = { failures: new Map(), drops: new Map() };
     this.fileEnded = false; // a download ended since the last look at the messages
     this.batches = new Map(); // batch with files still missing in the queue -> when it was first seen
     this.sending = null; // the send in progress, one at a time
@@ -251,6 +258,10 @@ export class Service {
 
   /** One step. Never throws: logs, waits and moves on. */
   async cycle() {
+    if (this.now() - this.lastCycle > SUSPENDED) {
+      this.awake = this.now();
+      this.#forgetDownloadFailures();
+    }
     this.lastCycle = this.now();
     // A passing disk failure must not bring down the courier or stop the rest of the cycle.
     if (this.#attempt('stop', () => this.#stopRequested())) { this.finish(); this.onStop(); return; }
@@ -1072,7 +1083,6 @@ export class Service {
     fs.rmSync(path.join(this.c.incoming, name), { force: true });
     this.downloaded.delete(name);
     this.downloadFailures.delete(name);
-    this.downloadDrops.delete(name);
     return true;
   }
 
@@ -1246,7 +1256,7 @@ export class Service {
     if (size > limit) { this.log('attachment_refused', { bytes: size }); return [big]; }
     if (!this.connected) {
       // Counted from the start too: right after turning on, it has not had the chance to connect. `connection` learns of a drop on the next cycle.
-      if (this.connection.status === 'connected' || this.now() - Math.max(this.connection.since, this.started, x.arrived) < OFFLINE_TIMEOUT) return null;
+      if (this.connection.status === 'connected' || this.now() - Math.max(this.connection.since, this.started, this.awake, x.arrived) < OFFLINE_TIMEOUT) return null;
       this.log('attachment_not_downloaded', { code: 'disconnected' });
       return [{ error: NOT_DOWNLOADED }];
     }
@@ -1255,6 +1265,22 @@ export class Service {
       .catch((e) => this.log('passing_failure', { where: 'download', code: errorCode(e) }))
       .finally(() => { this.downloading.delete(name); this.fileEnded = true; }));
     return null;
+  }
+
+  /** One more failure in a row in this conversation. A message that arrived well after the last one starts another row. */
+  #addToRow(rows, { conversation, arrived }) {
+    const now = this.now();
+    const row = rows.get(conversation);
+    const next = { ...(row && arrived <= row.last + DOWNLOAD_TIMEOUT ? row : { first: now, times: 0 }), last: now };
+    next.times++;
+    rows.set(conversation, next);
+    return next;
+  }
+
+  /** Downloading works again, in one conversation or, without it, in all. */
+  #forgetDownloadFailures(conversation = null) {
+    for (const rows of Object.values(this.downloadRows)) if (conversation) rows.delete(conversation); else rows.clear();
+    if (!conversation) this.downloadFailures.clear();
   }
 
   /** Downloads the file of a message and leaves the list for the reply in `downloaded`; or nothing, to try again later. */
@@ -1266,22 +1292,22 @@ export class Service {
       const a = keepReceived(temporary, suggested, { received: this.c.received, day: localDay(new Date(this.now())), label: this.engine.label });
       this.log('attachment_received', { type: a.type, bytes: a.size }); // no file name
       this.downloaded.set(name, [a]);
+      this.#forgetDownloadFailures(x.conversation);
     } catch (e) {
       if (e.code === 'too_large') { this.downloaded.set(name, [big]); return; }
-      const now = this.now();
       if (!this.connected || this.stopping) {
         this.stuck.add(x.conversation);
+        if (this.stopping) return;
         // Not a failure of the file. But a connection that comes back only to fall again would hold the conversation forever.
-        const drops = this.downloadDrops.get(name) ?? { first: now, times: 0 };
-        this.downloadDrops.set(name, { first: drops.first, times: drops.times + 1 });
-        if (!this.stopping && drops.times >= 2 && now - drops.first >= OFFLINE_TIMEOUT) this.downloaded.set(name, [{ error: NOT_DOWNLOADED }]);
+        const drops = this.#addToRow(this.downloadRows.drops, x);
+        if (drops.times >= 3 && drops.last - drops.first >= OFFLINE_TIMEOUT) this.downloaded.set(name, [{ error: NOT_DOWNLOADED }]);
         return;
       }
-      const { first, times: before } = this.downloadFailures.get(name) ?? { first: now, times: 0 };
-      const times = before + 1;
+      const times = (this.downloadFailures.get(name)?.times ?? 0) + 1;
       this.log('attachment_not_downloaded', { code: errorCode(e), times });
-      if (now - first >= DOWNLOAD_TIMEOUT) this.downloaded.set(name, [{ error: NOT_DOWNLOADED }]);
-      this.downloadFailures.set(name, { first, times, until: now - first >= DOWNLOAD_TIMEOUT ? 0 : Math.min(now + 5000 * 2 ** before, first + DOWNLOAD_TIMEOUT) });
+      const { first, last } = this.#addToRow(this.downloadRows.failures, x);
+      if (last - first >= DOWNLOAD_TIMEOUT) { this.downloaded.set(name, [{ error: NOT_DOWNLOADED }]); return; }
+      this.downloadFailures.set(name, { times, until: Math.min(last + 5000 * 2 ** (times - 1), first + DOWNLOAD_TIMEOUT) });
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 
