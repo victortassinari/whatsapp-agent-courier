@@ -104,6 +104,7 @@ EXPLANATION = {
     "file_empty": "the file is empty",
     "file_missing": "the temporary copy of the file is gone",
     "file_changed": "the queued copy of the file is no longer the one that was checked",
+    "batch_refused": "another file of the same request was refused, so none of them went out",
     "unknown_mention": "only someone in `participants` of that group can be mentioned",
     "guest_answer_only": "a guest can only be answered: use `reply_to` with the `id` of a message of theirs, in a notice, a file or audio",
     "guest_closed": "more than 24 hours passed since that message of the guest, or guests were turned off; nothing can be sent to them until they write again",

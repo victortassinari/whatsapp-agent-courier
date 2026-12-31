@@ -322,3 +322,27 @@ test('Telegram: with another bot, a message with a repeated number is delivered,
   await x.changeBot(BOT.id, TOKEN);
   assert.deepEqual([x.engine.reaches(`p:${number}`), x.engine.reaches(x.receipt(fresh).messageId), x.engine.reaches('-1001234567890:7')], [true, false, true]);
 });
+
+test('files of one request: one that this network does not carry holds all of them back, whoever comes first', async () => {
+  const x = await telegram();
+  x.engine.limits = { ...x.engine.limits, upload: 10 };
+  const file = (name, content, batch, part, more) => requestFile(x.root, name, content, { created: x.clock, batch, part, ...more });
+  const state = (p) => { const r = x.receipt(p); return r && [r.state, r.reason]; };
+  const [small, big] = [file('a.txt', 'small', 'aaaaaaaa', '1 of 2'), file('b.txt', 'larger than ten', 'aaaaaaaa', '2 of 2')];
+  // Refused already for its format, before the checks of the network.
+  writeJson(x.root.config, { maxLength: 100 });
+  const [long, good] = [file('c.txt', 'c', 'bbbbbbbb', '1 of 2', { text: 'a'.repeat(101) }), file('d.txt', 'd', 'bbbbbbbb', '2 of 2')];
+  await x.run(3);
+  assert.deepEqual([small, big, long, good].map(state), [['refused', 'batch_refused'], ['refused', 'file_too_large_for_bot'], ['refused', 'text_too_long'], ['refused', 'batch_refused']]);
+  assert.deepEqual([x.tg.sent.length, listJson(x.root.outbox), fs.readdirSync(x.root.attachments)], [0, [], []]);
+
+  // Seen while the client was still writing it: it waits for the rest, but not forever.
+  const first = file('e.txt', 'e', 'cccccccc', '1 of 2');
+  await x.run(2, 1000);
+  assert.equal(state(first), null);
+  const second = file('f.txt', 'f', 'cccccccc', '2 of 2');
+  const alone = file('g.txt', 'g', 'dddddddd', '1 of 2');
+  await x.run(5);
+  assert.deepEqual([first, second, alone].map((p) => state(p)[0]), ['sent', 'sent', 'sent']);
+  assert.deepEqual(x.tg.sent.map((s) => s.file.content), ['e', 'f', 'g']);
+});

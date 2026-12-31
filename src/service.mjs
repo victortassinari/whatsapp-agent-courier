@@ -37,6 +37,8 @@ const MAX_DOWNLOADS = 3;
 const DOWNLOAD_TIMEOUT = 2 * 60_000;
 /** Without a connection there is no trying: after this long the text is delivered without its file. */
 const OFFLINE_TIMEOUT = 10 * 60_000;
+/** The client writes the files of one request in a row. If some do not show up in this time (it crashed halfway), the others go without them. */
+const BATCH_WAIT = 10_000;
 /** Asked to stop in the middle of a send: how long it has to finish before the connection closes. `--stop` waits 90 seconds in all. */
 const LAST_SEND_WAIT = 30_000;
 
@@ -93,6 +95,7 @@ export class Service {
     this.downloaded = new Map(); // name of the message -> its attachments, until it is delivered
     this.downloadFailures = new Map(); // name of the message -> { first, times, until }
     this.fileEnded = false; // a download ended since the last look at the messages
+    this.batches = new Map(); // batch with files still missing in the queue -> when it was first seen
     this.sending = null; // the send in progress, one at a time
     this.leaving = null; // id of the request in it
     /** Calls running, names of the messages in them, and messages ready whose turn has not come. */
@@ -494,7 +497,7 @@ export class Service {
     const next = {
       ...(before ?? {
         id: item.id, tag: item.tag, type: item.type, agent: item.agent, project: item.project, ...(item.to ? { to: item.to } : {}),
-        ...(item.mention ? { mention: item.mention } : {}), key: repeatKey(item), times: 1, attempts: 0,
+        ...(item.mention ? { mention: item.mention } : {}), ...(item.batch ? { batch: item.batch } : {}), key: repeatKey(item), times: 1, attempts: 0,
       }),
       reason: null, updated: this.now(), ...extra, state, ...(this.account === MAIN_ACCOUNT ? {} : { account: this.account, network: this.engine.network }),
     };
@@ -560,7 +563,10 @@ export class Service {
         // A name outside the pattern does not become a receipt path: it just leaves the queue.
         const id = name.slice(0, -5);
         if (/^\d{13}-[0-9a-f]{8}$/.test(id)) {
-          writeJson(path.join(this.c.receipts, name), { id, state: 'refused', reason: error, updated: this.now() });
+          const batch = /^[0-9a-f]{8}$/.test(read.data?.batch) ? read.data.batch : null;
+          const receipt = { id, state: 'refused', reason: error, updated: this.now(), ...(batch ? { batch } : {}) };
+          writeJson(path.join(this.c.receipts, name), receipt);
+          if (batch) this.shared.receipts.push(receipt); // the other files of the request look for it
         }
         fs.rmSync(path.join(this.c.outbox, name), { force: true });
         this.#deleteCopy(id);
@@ -574,10 +580,11 @@ export class Service {
   /** Gives receipts to new requests: refuses secrets, merges repeats, discards expired ones. */
   #receiveRequests() {
     // Each request on its own: one failure does not hold up the others, and it is tried again on the next cycle.
-    for (const item of this.#pending()) this.#attempt('receive_request', () => this.#receiveRequest(item, this.config));
+    const items = this.#pending();
+    for (const item of items) this.#attempt('receive_request', () => this.#receiveRequest(item, this.config, items));
   }
 
-  #receiveRequest(item, config) {
+  #receiveRequest(item, config, items) {
     if (item.id === this.leaving) return; // it is going out now, and whoever sends it says how it ends
     const receipt = this.receipts.find((r) => r.id === item.id);
     if (receipt && ['sent', 'merged', 'refused', 'failed', 'expired'].includes(receipt.state)) {
@@ -592,29 +599,10 @@ export class Service {
       return;
     }
     if (receipt) return;
-    // Spoken text went through an outside service: there the filter is never off.
-    const noFilter = this.#toOwner(item.to) && !config.filterOwnerSecrets && item.type !== 'voice';
-    const secret = findSecret(`${item.agent} ${item.project}\n${item.text}`, { noFilter, allowLinks: config.allowLinks && item.type !== 'voice' });
-    if (secret) {
-      this.#finish(item, 'refused', { reason: `secret: ${secret}` });
-      return;
-    }
-    const conv = this.#conv(item.to);
-    const closed = this.#guestRefusal(item);
-    if (closed) { this.#finish(item, 'refused', { reason: closed }); return; }
-    if (item.account && item.account !== this.account) { this.#finish(item, 'refused', { reason: 'unknown_recipient' }); return; }
-    if (item.plain && !this.#toOwner(item.to)) { this.#finish(item, 'refused', { reason: 'plain_owner_only' }); return; }
-    if (item.mention && !(conv?.type === 'group' && item.mention.every((a) => conv.participants.some((p) => p.alias === a)))) {
-      this.#finish(item, 'refused', { reason: 'unknown_mention' });
-      return;
-    }
-    const refusal = item.file && (checkCopy(this.#copyOf(item), item.file, config.files, { noFilter })
-      ?? (item.type === 'voice' && !isVoice(this.#copyOf(item)) ? 'invalid_voice' : null)
-      ?? this.#beyondNetwork(item));
-    if (refusal) {
-      this.#finish(item, 'refused', { reason: refusal });
-      return;
-    }
+    const batch = this.#batchVerdict(item, config, items);
+    if (batch === 'incomplete') return;
+    const refusal = this.#refusalOf(item, config) ?? (batch === 'refused' ? 'batch_refused' : null);
+    if (refusal) { this.#finish(item, 'refused', { reason: refusal }); return; }
     const key = repeatKey(item);
     // Urgent now, and the first one already left as a common notice: it goes on its own, or the urgency would reach nobody.
     const same = this.receipts.findLast((r) => r.key === key && ['queued', 'sending', 'sent'].includes(r.state) && (!item.urgent || r.urgent || (r.state === 'queued' && r.id !== this.leaving))
@@ -627,6 +615,42 @@ export class Service {
       return;
     }
     this.#receipt(item, 'queued', { created: item.created, ...(item.urgent ? { urgent: true } : {}) });
+  }
+
+  /**
+   * The files of one request go all or none: before the first is accepted, all of them are checked. Null if this one may go (or is alone),
+   * 'refused' if another one was, 'incomplete' while there are files the client has not written yet.
+   */
+  #batchVerdict(item, config, items) {
+    const total = Number(/ of (\d+)$/.exec(item.part ?? '')?.[1]);
+    if (!item.batch || !(total > 1)) return null;
+    const known = this.shared.receipts.filter((r) => r.batch === item.batch);
+    if (known.some((r) => r.state === 'refused')) return 'refused';
+    if (known.length) return null; // checked when the first one was accepted
+    const others = items.filter((x) => x.batch === item.batch && x.id !== item.id);
+    if (others.length + 1 < total) {
+      if (!this.batches.has(item.batch)) this.batches.set(item.batch, this.now());
+      if (this.now() - this.batches.get(item.batch) < BATCH_WAIT) return 'incomplete';
+    }
+    this.batches.delete(item.batch);
+    return others.some((x) => this.#refusalOf(x, config)) ? 'refused' : null;
+  }
+
+  /** Why this request can never go out, or null. */
+  #refusalOf(item, config) {
+    // Spoken text went through an outside service: there the filter is never off.
+    const noFilter = this.#toOwner(item.to) && !config.filterOwnerSecrets && item.type !== 'voice';
+    const secret = findSecret(`${item.agent} ${item.project}\n${item.text}`, { noFilter, allowLinks: config.allowLinks && item.type !== 'voice' });
+    if (secret) return `secret: ${secret}`;
+    const conv = this.#conv(item.to);
+    const closed = this.#guestRefusal(item);
+    if (closed) return closed;
+    if (item.account && item.account !== this.account) return 'unknown_recipient';
+    if (item.plain && !this.#toOwner(item.to)) return 'plain_owner_only';
+    if (item.mention && !(conv?.type === 'group' && item.mention.every((a) => conv.participants.some((p) => p.alias === a)))) return 'unknown_mention';
+    return (item.file && (checkCopy(this.#copyOf(item), item.file, config.files, { noFilter })
+      ?? (item.type === 'voice' && !isVoice(this.#copyOf(item)) ? 'invalid_voice' : null)
+      ?? this.#beyondNetwork(item))) || null;
   }
 
   /** A guest is only ever answered: why this request is not that, or null. */
