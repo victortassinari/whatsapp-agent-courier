@@ -202,7 +202,9 @@ export function conversationsOf(c, account = { alias: MAIN_ACCOUNT, network: 'wh
     if (x.type === 'person') {
       const number = clean(x[field]);
       if (!number || same(number, owner)) { error(number ? field : `${field} (${hint})`); continue; }
-      conversations.push({ ...base, number, participants: [{ alias, role: 'participant', permission: permissionOf(x.permission) }] });
+      // A contact is someone outside, that the owner let an agent write to: it answers, and never asks for anything.
+      const who = x.permission === 'contact' ? { role: 'contact', permission: null } : { role: 'participant', permission: permissionOf(x.permission) };
+      conversations.push({ ...base, number, participants: [{ alias, ...who }] });
     } else if (x.type === 'group') {
       const id = typeof x.id === 'number' ? String(x.id) : x.id;
       if (typeof id !== 'string' || !group.test(id) || groups.has(id)) { error(`id (${find})`); continue; }

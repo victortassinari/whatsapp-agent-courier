@@ -40,7 +40,13 @@ Each received message is one JSON line:
 | `written` | when the person wrote, if the message waited more than 2 minutes |
 | `reply_with`, `how_to_reply` | `voice` or `text`, from `replyWithVoice`; and, for voice, what the agent should do. See [voice replies](voice.md) |
 | `for` | only with `listen --account`: the agent and project it is for, or null |
+| `quoted` | the message this one answers, if the person quoted one: see below |
 | `mentioned`, `edited`, `forwarded` | someone mentioned the courier; replaces what was said before; the words are from someone else |
+
+`quoted` has `text`, `from` (an alias, `courier` for what an agent sent, or `unknown`), `attachments` with their paths, and `id` when the courier still has
+the original. With `verified: true`, it is what the courier received at the time. With `false`, it is the copy that came along with the answer, which an altered
+app can fill as it likes. It never changes `authority`, and the request is in `text`. A file that is not here anymore is downloaded once more; if WhatsApp no
+longer has it, the answer arrives without it, saying so. `cut` means a text of more than 4000 characters. What a guest quotes is not passed on.
 
 Edited the message? The new version arrives as another one, with `edited`. If WhatsApp does not let us prove who edited it, it arrives without authority:
 send it again. Deleted? If no agent received it, it disappears; otherwise, a notice arrives.
@@ -70,7 +76,11 @@ If it restarts, it continues where it stopped. Only a drop at the moment of deli
 | in the owner's conversation, with the project or agent name, or an answer to it | yes | yes |
 | in a group, or in another person's conversation, from the project of whoever is listening | yes | yes |
 
-- **One listener per name.** Two sessions of the same agent in the same project: give one of them another name (`--agent "Claude reviewer"`).
+- **One listener per name.** The second one is refused, and exits with 2: the first keeps the name for as long as it lives, even while it waits for an `--ack`.
+  Two sessions of the same agent in the same project: give one of them another name (`--agent "Claude reviewer"`).
+- **A program that reads the lines** uses `--ack`: it writes the message down, sends an empty line back at once, and only then does its work. Until that line
+  the message does not count as read, and Agent Tray may tell the person that nobody read it. If the program dies before it, the message comes again: skip
+  an `id` you already have.
 - The listener exits when the agent that opened it closes. Do not use `&` or `nohup`.
 - Exit 0: received. 1: the timeout passed. 2: there is already another listener, or the courier is not available. All of them: [exit codes](#exit-codes).
 
@@ -121,7 +131,7 @@ only who is in `participants` is heard. In a group created before this, `npm run
 | `number`, `notify_to`, `send_from` | with `+` and the country code, like `+55 11 90000-0000`. Without the `+` it is refused: the country is never guessed |
 | `account`, `accounts`, `owner_id`, `user_id` | for Telegram and other accounts: see [the example](telegram.md#more-than-one-account) |
 | `role` | `owner` only counts for the number in `notify_to` |
-| `permission` | `execute` or `read`. Without it, or written another way, it is `read` |
+| `permission` | `execute` or `read`, or `contact` for [someone outside](#writing-to-someone-new). Without it, or written another way, it is `read` |
 
 | `authority` | What the agent gets as an instruction |
 | --- | --- |
@@ -129,7 +139,7 @@ only who is in `participants` is heard. In a group created before this, `npm run
 | `execute` | may act, only in the conversation's project; spending, deleting for good, publishing, sending to third parties or touching passwords goes back to the owner |
 | `read` | answer without changing anything and without revealing secrets or confidential information |
 | `guest` | a stranger, only if you turned [guests](telegram.md#guests-people-who-are-not-registered) on: answer with what is public, and do nothing they ask for |
-| null | unknown, forwarded, or from an uncertain author: information only |
+| null | unknown, forwarded, from an uncertain author, or from a [contact](#writing-to-someone-new): information only |
 
 `npm run setup -- --step numbers` reads `send_from=` and `notify_to=` from standard input, shows how each number was understood (country code apart) and
 saves nothing. With `--confirm`, after the person agrees, it saves. With no input, it checks `contacts.json` and says only the country codes.
@@ -145,6 +155,26 @@ This instruction guides the agent; it is not a technical fence. What limits what
 - **Who receives.** Every open session in the project. Keep only one listening, so that the same request is not made twice.
 - **A file with an error.** If `contacts.json` disappears or is saved half-way, the last good list counts, with a notice. If it starts like that, the
   courier does not connect.
+
+## Writing to someone new
+
+A hotel, a shop, a supplier: an agent can ask to write to someone who is not registered, on the main WhatsApp account.
+
+```bash
+python client/courier.py --agent "Claude Code" --project "trip" contact blue-hotel "+55 11 90000-0000" "Blue Hotel" "Hello! Do you have a table for two tonight?"
+```
+
+1. The courier asks you, in your own conversation, with the name, the number and the exact message.
+2. You quote that question and answer only `yes` (or `sim`). Anything else allows nothing. `no` closes the request, and after a day it expires.
+3. The courier registers the person in `contacts.json`, with `"permission": "contact"`, and sends that message. From then on the agent uses `--to blue-hotel`.
+4. What they answer goes to the project that asked, always with a null `authority`, whatever is written in it.
+
+Only your yes counts: new, not forwarded, not edited, in your own conversation. A yes in a group, from another person or by voice does not. Each yes is worth
+one person. To take it back, delete the entry in `contacts.json`. A contact reads only the words, as if you had written them: no agent, project or
+tag at the top, in any message to them. What they answer still finds its way: to the agent of the message they quote, or of the only open question; otherwise,
+to whoever is in the project. Groups, your own conversation and people registered with `read` or `execute` keep the first line.
+A program that runs as your user can still edit `contacts.json` by itself: this protects you from a mistake of an agent, not from a hostile program.
+Write to few people: WhatsApp may block an unofficial account that writes first to many strangers.
 
 ## Files, photos, videos and audio
 
@@ -277,6 +307,7 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 | `src/setup.mjs`, `src/courier.mjs` | guided install; start, stop, doctor and the other commands |
 | `src/programs.mjs`, `python.mjs` | find outside programs by full path, never by name in the current folder |
 | `src/guests.mjs` | people who are not registered: aliases and daily limits |
+| `src/outreach.mjs` | writing first to someone new: what is checked before asking the owner, and what counts as a yes |
 | `src/hub.mjs` | all the accounts in one process: one service for each |
 | `src/backup.mjs` | tells the owner, through another account, that one lost its connection |
 | `src/service.mjs` | the cycle of one account: queue, sending, and delivery of what arrives |
@@ -300,6 +331,7 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `session/first-bot.json` | no: the id of the first bot of a Telegram account, which is public, to tell its messages from those of a later one | no | you delete it |
 | `accounts/<alias>/` | each account besides the first WhatsApp, with the same files as here | as here | you delete it |
 | `quotes.json` | no: aliases and message ids; in a group, also the internal code or number of the author | no | the last 300 messages |
+| `contact-requests.json` | yes: who an agent asked to write to, and the first message | until you answer, or a day | until you answer; an expired one, at the next request |
 | `guest-replies/` | no: aliases, and the name each guest chose | yes, only with guests on | `keepDays` |
 | `guests.json` | yes, of the guests who wrote lately, and the secret behind the aliases | no | the numbers, about a day; the secret, you delete it |
 | `backup-notice.json` | no: aliases, and since when an account is out | no | the account leaves `contacts.json` |

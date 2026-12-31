@@ -132,6 +132,20 @@ test('a reply quotes the message, and an answer to a question finds it', async (
   assert.equal(answer.inReplyTo, q.id);
 });
 
+test('the quoted message goes along with the answer, with its file', async () => {
+  const x = await build();
+  await x.connect();
+  const { m, got: [first] } = await x.hear(OWNER, 'the original words');
+  const { got: [known] } = await x.hear(OWNER, 'this one', { reply_to_message: m });
+  assert.deepEqual(known.quoted, { id: first.id, from: first.from, verified: true, text: 'the original words', attachments: [] });
+  x.tg.files.set('F9', 'old report');
+  const old = { message_id: 7, date: 1, from: { id: OWNER, is_bot: false }, chat: m.chat, caption: 'see', document: { file_id: 'F9', file_name: 'r.txt', file_size: 10 } };
+  const { got } = await x.hear(OWNER, 'and this?', { reply_to_message: old });
+  const { quoted } = got[0] ?? await x.until(() => { const r = replies(x.root).at(-1); return r.text === 'and this?' ? r : null; });
+  assert.deepEqual([quoted.verified, quoted.text, quoted.from], [false, 'see', first.from]);
+  assert.equal(fs.readFileSync(path.join(x.root.received, ...quoted.attachments[0].file.split('/')), 'utf8'), 'old report');
+});
+
 test('mentions a participant by id', async () => {
   const x = await build();
   await x.connect();

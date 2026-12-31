@@ -6,6 +6,7 @@
   python courier.py ask "can I go with option B?" [--timeout 600]
   python courier.py send photo.png report.pdf [--caption "new screen"] [--as-document] [--urgent]
   python courier.py speak "finished the migration" [--to team] [--urgent]   (voice message; --mention ana, in a group)
+  python courier.py contact blue-hotel "+<country><number>" "Blue Hotel" "Do you have a table for two?"   (asks the owner to allow writing to someone new)
   python courier.py read
   python courier.py listen [--once] [--timeout 600] [--inbox]   (waits for messages; one JSON line per message)
   python courier.py listen --account telegram   (every message of one account, whoever it is for)
@@ -74,6 +75,11 @@ def main() -> int:
     s.add_argument("text", help="up to 1000 characters; it goes to ElevenLabs, an outside service")
     s.add_argument("--urgent", action="store_true", help="for a real emergency: marks the message as urgent, with an alert, and breaks through quiet hours")
     s.add_argument("--mention", nargs="+", action="extend", default=[], metavar="ALIAS", help="in a group, who to mention right after the audio")
+    c = sub.add_parser("contact", help="asks the owner to allow writing to someone who is not registered; with their yes, the message goes out")
+    c.add_argument("alias", help="how to call this person from now on, in --to")
+    c.add_argument("number", help="with + and the country code")
+    c.add_argument("name", help="who it is, as the owner will read it")
+    c.add_argument("text", help="the first message, up to 1000 characters: the owner sees it whole, and it goes out as it is")
     l = sub.add_parser("clean-received", help="deletes received files older than this many days")
     l.add_argument("--days", type=int, required=True, help="0 deletes all")
     o = sub.add_parser("listen", help="waits for messages for this agent and prints one JSON line per message")
@@ -117,6 +123,10 @@ def main() -> int:
             return outcome(r)
         if args.command == "send":
             r = client.send_files(args.paths, args.caption, args.as_document, args.urgent, wait=300, to=args.to, reply_to=args.reply_to)
+            print(r["message"])
+            return outcome(r)
+        if args.command == "contact":
+            r = client.contact(args.alias, args.number, args.name, args.text)
             print(r["message"])
             return outcome(r)
         if args.command == "listen":
