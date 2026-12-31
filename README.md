@@ -163,7 +163,7 @@ Also read [SECURITY.md](SECURITY.md) and the [known risks](docs/reference.md#ris
 | messages per day | no limit; set `dailyLimit` to have one |
 | gap between them | 20 seconds |
 | quiet hours | 22:00 to 07:00; only answers and what is urgent pass |
-| same text repeated within 30 minutes | not sent again |
+| same text repeated within 30 minutes | not sent again, unless it is urgent now and the first one was not |
 
 They count for each account apart, and change in `config.json`, in the data folder ([how](docs/reference.md#limits)). They protect the account: do not raise them without a reason.
 
