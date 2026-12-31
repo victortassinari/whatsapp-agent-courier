@@ -27,6 +27,7 @@ The agent receives "B, and remind me on Monday", with proof that you wrote it, a
 - receive prints, videos and PDFs, and send photos, documents and audio;
 - get [spoken answers](docs/voice.md), as voice messages, if you add an ElevenLabs key;
 - put the courier in a group, with one permission per person;
+- answer with [buttons](docs/telegram.md#buttons), on Telegram;
 - use WhatsApp, Telegram or both, with [more than one account](docs/telegram.md#more-than-one-account);
 - let [Agent Tray](https://github.com/victortassinari/agent-tray) wake the right agent for each conversation, so that nobody has to keep a session
   listening. It also keeps your agent terminals one click away.

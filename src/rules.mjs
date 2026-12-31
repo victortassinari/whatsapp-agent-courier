@@ -105,6 +105,21 @@ export function waitReason(item, { config, counter, now = new Date() }) {
 
 const clean = (t, max) => String(t ?? '').replace(/[\p{Cc}\p{Cf}*_~`#[\]]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
+/** Most buttons under one message, and the longest label, in characters. The same numbers are in `client/core.py`. */
+const MAX_BUTTONS = 8;
+const MAX_LABEL = 40;
+/** Bytes of what a press sends back: the limit is of Telegram. */
+const MAX_REPLY = 64;
+
+/** The buttons of a request, `[{ label, reply }]`: empty without any, null if one of them is not valid. */
+export function readButtons(raw) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_BUTTONS) return null;
+  const clean = (t) => (typeof t === 'string' && t.isWellFormed() && !/\p{Cc}/u.test(t) ? t.trim() : '');
+  const buttons = raw.map((b) => ({ label: clean(b?.label), reply: clean(b?.reply) }));
+  return buttons.every((b) => b.label && [...b.label].length <= MAX_LABEL && b.reply && Buffer.byteLength(b.reply) <= MAX_REPLY) ? buttons : null;
+}
+
 /** Checks and cleans a request from the queue. `owner`: the owner's alias, which as a target is the same as none. `ownerToo`: other targets that
  *  are also a conversation with the owner. Returns `{ item }` or `{ error }`. */
 export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER, ownerToo = []) {
@@ -130,6 +145,8 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER, owne
   const withoutCr = p.text.replace(/\r\n?/g, '\n');
   const text = (plain ? withoutCr.replace(/[^\P{Cc}\n\t]/gu, '') : withoutCr.replace(/\t/g, ' ').replace(/[^\P{Cc}\n]/gu, '')).trim();
   if (text.length > Math.min(config.maxLength, voice ? MAX_SPOKEN : Infinity)) return { error: 'text_too_long' };
+  const buttons = readButtons(p.buttons);
+  if (!buttons || (buttons.length && p.type !== 'notice')) return { error: 'invalid_buttons' };
   // Who to mention in the text that follows the audio. The courier checks later that they are in the group.
   const mention = voice ? p.mention ?? [] : [];
   if (!Array.isArray(mention) || mention.length > 20 || !mention.every(isAlias)) return { error: 'unreadable_request' };
@@ -144,6 +161,7 @@ export function validateRequest(p, fileName, config, owner = DEFAULT_OWNER, owne
       // The answer to the owner, or to a guest, leaves by the account they wrote to, whatever the default is now.
       ...(isAlias(p.account) && (!to || isGuest(to)) ? { account: p.account } : {}),
       ...(mention.length ? { mention } : {}),
+      ...(buttons.length ? { buttons } : {}),
       ...(file && {
         file: { name: file.name, size: file.size, sha256: file.sha256, asDocument: file.asDocument === true },
         batch: /^[0-9a-f]{8}$/.test(p.batch) ? p.batch : null,
@@ -161,7 +179,8 @@ export function repeatKey(item) {
   // does this same calculation.
   const file = item.type === 'voice' ? null : item.file;
   return createHash('sha256').update([item.type, item.agent, item.project, t, file?.sha256 ?? '', file?.name ?? '', file?.asDocument ?? '',
-    ...(item.to ? [item.to] : []), ...(item.mention ? [`@${item.mention.join(' ')}`] : []), ...(item.replyTo ? [`^${item.replyTo}`] : [])].join('\n')).digest('hex').slice(0, 32);
+    ...(item.to ? [item.to] : []), ...(item.mention ? [`@${item.mention.join(' ')}`] : []), ...(item.replyTo ? [`^${item.replyTo}`] : []),
+    ...(item.buttons ? [JSON.stringify(item.buttons)] : [])].join('\n')).digest('hex').slice(0, 32);
 }
 
 /**

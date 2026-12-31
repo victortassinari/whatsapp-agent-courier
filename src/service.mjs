@@ -657,7 +657,7 @@ export class Service {
   #refusalOf(item, config) {
     // Spoken text went through an outside service: there the filter is never off.
     const noFilter = this.#toOwner(item.to) && !config.filterOwnerSecrets && item.type !== 'voice';
-    const secret = findSecret(`${item.agent} ${item.project}\n${item.text}`, { noFilter, allowLinks: config.allowLinks && item.type !== 'voice' });
+    const secret = findSecret([`${item.agent} ${item.project}`, item.text, ...(item.buttons ?? []).flatMap((b) => [b.label, b.reply])].join('\n'), { noFilter, allowLinks: config.allowLinks && item.type !== 'voice' });
     if (secret) return `secret: ${secret}`;
     const conv = this.#conv(item.to);
     const closed = this.#guestRefusal(item);
@@ -770,7 +770,7 @@ export class Service {
       const { name, asDocument } = item.file ?? {};
       const signal = isSpeech ? await this.engine.sendVoice(target, this.#copyOf(item), messageId, quote) : item.file
         ? await this.engine.sendFile(target, { path: this.#copyOf(item), kind: sendingKind(name, asDocument), name, mime: mimeOf(name), caption: text, mentions }, messageId, quote)
-        : await this.engine.sendText(target, text, messageId, mentions, quote);
+        : await this.engine.sendText(target, text, messageId, mentions, quote, item.buttons); // only Telegram has buttons: the text is enough without them
       this.problem = null;
       this.#confirmed(messageId, signal);
     } catch (e) {
@@ -1150,8 +1150,9 @@ export class Service {
     const attachments = m.media ? this.#attachmentsOf(name, x, msg, m.media) : [];
     if (!attachments) return false;
     if (!fs.existsSync(path.join(this.c.incoming, name))) return true; // deleted meanwhile
-    this.#writeReply(name, x, { m, conv, who, attachments, edited, uncertain: m.tampered });
+    const authority = this.#writeReply(name, x, { m, conv, who, attachments, edited, uncertain: m.tampered });
     this.#done(name, id, ...(editId ? [editId] : []));
+    if (authority === 'owner') this.engine.chosen?.(x.key, msg);
     // Seen is for what arrived whole: if a file was missing, the person must not think everything is here.
     if (this.config.react && !x.update && !attachments.some((a) => a.error)) this.toReact.push(x.key);
     return true;
@@ -1201,10 +1202,10 @@ export class Service {
     return number ? people.find((p) => this.addresses.matches(number, p.number) === true)?.alias ?? null : null;
   }
 
-  /** Saves the message for the agents. With `notice`, the courier is reporting something, and nobody said anything. */
+  /** Saves the message for the agents, and returns its authority. With `notice`, the courier is reporting something, and nobody said anything. */
   #writeReply(name, x, { m = null, notice = null, conv = this.conversations.find((c) => c.alias === x.conversation) ?? null, who = null, attachments = [], edited = false, uncertain = false, id = name.slice(0, -5).split('-')[1] }) {
     // It crashed after saving the reply and before marking as seen: do not save again.
-    if ([...listJson(this.c.replies), ...listJson(this.c.transcribe)].some((n) => n.endsWith(`-${id}.json`))) return;
+    if ([...listJson(this.c.replies), ...listJson(this.c.transcribe)].some((n) => n.endsWith(`-${id}.json`))) return null;
     const listeners = listJson(this.c.listeners).map((n) => readJson(path.join(this.c.listeners, n))).filter((o) => o?.agent);
     const quoted = m?.quoted && this.receipts.find((r) => r.messageId && r.messageId === m.quoted.id);
     const mentioned = !!m?.mentionsMe && conv?.type === 'group';
@@ -1245,6 +1246,7 @@ export class Service {
     const receipt = inReplyTo && this.receipts.find((r) => r.id === inReplyTo);
     if (receipt && !receipt.answered) this.#receipt(receipt, receipt.state, { answered: this.now(), reason: receipt.reason });
     this.log('reply', { linked: !!inReplyTo });
+    return authority;
   }
 
   #keepQuote(next, x, m) {

@@ -10,6 +10,8 @@ To set up Telegram, or one more account, see [Telegram, and more than one accoun
 The answer to a question goes to the agent that asked it. With `--plain` (the `plain` field in `notify`) only the text goes, without the first line, ready
 to copy and paste; only in the owner's conversation. Quoting that message sends the answer to the agent that wrote it.
 
+With `--button "Label=reply"`, up to 8 times, a notice has [buttons on Telegram](telegram.md#buttons). WhatsApp has none, so the text must be enough by itself.
+
 To talk to an agent without it having asked anything, start with the project or agent name, 4 letters or more, without accents:
 
 ```text
@@ -82,7 +84,7 @@ The same for every command of `client/courier.py`; `--help` shows them too.
 | 1 | not sent: refused or dropped by the courier (`notify`, `send`, `speak`); no reply in time, or not sent (`ask`); the timeout passed (`listen`) | `listen`, yes; for the others, read the answer |
 | 2 | it failed now: the courier is not available, someone is already listening, or the disk failed. Also a command or option that does not exist | later |
 | 3 | accepted, but still in the queue or not confirmed (`notify`, `send`, `speak`) | no: the courier goes on by itself |
-| 4 | it will never work the way it was asked: it looks like a secret, the target does not exist, the text is empty or too long, the file cannot be sent, or the message to answer is no longer kept | no: change the request |
+| 4 | it will never work the way it was asked: it looks like a secret, the target does not exist, the text is empty or too long, a button is not valid, the file cannot be sent, or the message to answer is no longer kept | no: change the request |
 | 130 | interrupted with Ctrl+C | |
 
 Before code 4 existed, those cases gave 2. A target that is not found gives 2, and not 4, while the courier is starting or cannot read `contacts.json`.

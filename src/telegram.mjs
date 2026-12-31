@@ -94,6 +94,32 @@ const MEDIA = {
 /** What somebody sent and has no text the courier knows. Anything outside these lists is a service notice, which is nobody's words. */
 const NO_TEXT = ['location', 'venue', 'contact', 'poll', 'dice', 'story', 'paid_media', 'live_photo', 'checklist', 'rich_message', 'game', 'invoice'];
 
+/** The buttons under a message, as the server takes them. A long label needs the whole row; short ones share it. */
+export function keyboardOf(buttons) {
+  const longest = Math.max(...buttons.map((b) => [...b.label].length));
+  const perRow = longest > 18 ? 1 : longest > 10 || buttons.length === 4 ? 2 : 3;
+  const rows = [];
+  for (let i = 0; i < buttons.length; i += perRow) rows.push(buttons.slice(i, i + perRow).map((b) => ({ text: b.label, callback_data: b.reply })));
+  return { inline_keyboard: rows };
+}
+
+/**
+ * A press on a button of ours as the message the person would have typed, quoting the one with the buttons. Null if anything is missing or is not
+ * what the server promises. The data is no proof of anything: an altered app can send whatever it likes there, as in a typed message. There is no
+ * date: the server does not say when the press was, and the date of the message is another thing.
+ */
+export function readPress(query, bot = null) {
+  const { id, from, data, message: m } = query ?? {};
+  if (typeof id !== 'string' || !id || typeof data !== 'string' || !data.trim() || Buffer.byteLength(data) > 64) return null;
+  if (!Number.isSafeInteger(from?.id) || !Number.isSafeInteger(m?.chat?.id) || !(Number.isSafeInteger(m.message_id) && m.message_id > 0)) return null;
+  // One the bot can no longer open comes without the author: it is still known by its number.
+  if (bot && m.from && m.from.id !== bot.id) return null;
+  return {
+    pressed: id, message_id: m.message_id, chat: { id: m.chat.id }, from: { id: from.id, is_bot: from.is_bot === true, first_name: from.first_name, last_name: from.last_name },
+    text: data, reply_to_message: { message_id: m.message_id, text: String(m.text ?? m.caption ?? '') },
+  };
+}
+
 /** In a supergroup the server numbers the messages for everyone. In private and in a basic group, each bot has a count of its own. */
 const isSupergroup = (chat) => Number(chat) < -1_000_000_000_000;
 
@@ -214,7 +240,7 @@ export class Telegram {
   }
 
   /** The one-time code in a message: alone, or after `/start` or `/link`, which is how a link to the bot delivers it. */
-  codeIn(msg) { return /^(?:\/(?:start|link)(?:@\w+)?\s+)?([a-z0-9]{12})$/.exec(String(msg.text ?? '').trim())?.[1] ?? null; }
+  codeIn(msg) { return msg.pressed ? null : /^(?:\/(?:start|link)(?:@\w+)?\s+)?([a-z0-9]{12})$/.exec(String(msg.text ?? '').trim())?.[1] ?? null; }
 
   get paired() { return isToken(readJson(this.file)?.token); }
 
@@ -299,7 +325,7 @@ export class Telegram {
   /** One question for new messages. The next one, with a higher `offset`, is what tells the server these were kept: they are already on disk. */
   async #poll(signal) {
     const timeout = this.state.status === 'connected' ? this.pollSeconds : 0; // the first one answers right away, and says it is connected
-    const updates = await this.api.call('getUpdates', { offset: this.offset, timeout, allowed_updates: ['message', 'edited_message'] }, { timeout: (timeout + 20) * 1000, signal });
+    const updates = await this.api.call('getUpdates', { offset: this.offset, timeout, allowed_updates: ['message', 'edited_message', 'callback_query'] }, { timeout: (timeout + 20) * 1000, signal });
     for (const u of updates) {
       let kept = true;
       try { kept = this.#arrived(u) !== false; } catch (e) { this.log('passing_failure', { where: 'incoming', code: e?.code ?? e?.name ?? 'unknown' }); }
@@ -311,12 +337,28 @@ export class Telegram {
       }
       this.notKept = 0;
       this.offset = u.update_id + 1;
+      if (u.callback_query) this.#endPress(u.callback_query.id);
     }
+  }
+
+  /** The button stops spinning on the phone. Nobody waits for it, and it says nothing to whoever pressed. */
+  #endPress(id) {
+    const { signal } = this.abort;
+    this.api.call('answerCallbackQuery', { callback_query_id: id }, { timeout: 15_000, signal })
+      .catch((e) => { if (!signal.aborted) this.log('press_not_answered', { code: e?.code ?? 'unknown' }); });
+  }
+
+  /** The owner chose: the buttons leave the message. If it fails they stay there, and one more press is one more message. */
+  chosen({ remoteJid, id }, msg) {
+    if (!msg.pressed || this.state.status !== 'connected' || !this.reaches(id)) return;
+    const { signal } = this.abort;
+    this.api.call('editMessageReplyMarkup', { chat_id: Number(remoteJid), message_id: msg.message_id, reply_markup: { inline_keyboard: [] } }, { timeout: 15_000, signal })
+      .catch((e) => { if (!signal.aborted) this.log('buttons_not_removed', { code: e?.code ?? 'unknown' }); });
   }
 
   /** Returns false if it must come again. */
   #arrived(update) {
-    const raw = update.message ?? (update.edited_message && { ...update.edited_message, edited: true });
+    const raw = update.message ?? (update.edited_message && { ...update.edited_message, edited: true }) ?? readPress(update.callback_query, this.bot);
     const msg = raw && this.other ? { ...raw, otherBot: this.other } : raw; // saved with it: whoever reads it later may be another bot
     // An edit without text is a live location moving, or a poll: nobody said anything new.
     if (!msg?.chat || (msg.edited && msg.text === undefined && msg.caption === undefined)) return;
@@ -326,7 +368,9 @@ export class Telegram {
     // A message in the name of a chat (anonymous admin, channel) brings a made-up sender: there is no telling who wrote it.
     const author = msg.sender_chat || !msg.from || msg.from.is_bot ? null : String(msg.from.id);
     if (!group && author !== chat) return;
-    return this.handlers.receive([{ key: { remoteJid: chat, ...(group ? { participant: author } : {}), id: `${idOf(msg)}${msg.edited ? `:${msg.edit_date}` : ''}` }, msg }]);
+    // A press has no number of its own: the id of the press comes after that of the message with the buttons, which is the one to quote and react to.
+    const version = msg.edited ? `:${msg.edit_date}` : msg.pressed ? `:press-${msg.pressed}` : '';
+    return this.handlers.receive([{ key: { remoteJid: chat, ...(group ? { participant: author } : {}), id: `${idOf(msg)}${version}` }, msg }]);
   }
 
   /** Called on each cycle: with another token in the file, starts over with it. */
@@ -376,8 +420,8 @@ export class Telegram {
   newId() { return `telegram-${randomBytes(8).toString('hex')}`; }
 
   /** Same answers as in `engine.mjs`. `mentions` are entities, from `compose`. 'confirmed' means the API accepted it, not that anyone received or read it. */
-  sendText(jid, text, id, mentions = [], quote = null) {
-    return this.#send('sendMessage', jid, { text, entities: mentions, link_preview_options: { is_disabled: true } }, id, quote);
+  sendText(jid, text, id, mentions = [], quote = null, buttons = []) {
+    return this.#send('sendMessage', jid, { text, entities: mentions, link_preview_options: { is_disabled: true }, ...(buttons.length ? { reply_markup: keyboardOf(buttons) } : {}) }, id, quote);
   }
 
   sendFile(jid, { path: file, kind, name, mime, caption, mentions = [] }, id, quote = null) {

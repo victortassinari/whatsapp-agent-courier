@@ -228,6 +228,25 @@ class Sending(Base):
         self.assertIn("REFUSED", text)
         self.assertEqual(len(c.requests), n)
 
+    def test_buttons_go_in_the_queue_and_bad_ones_never_do(self) -> None:
+        c = self.courier()
+        cli = core.Client("Codex", "demo", folder=self.folder)
+        self.assertTrue(cli.notify("Publish?", buttons=["Yes, go = a=b ", "No=no"])["sent"])
+        self.assertEqual(c.requests[-1]["buttons"], [{"label": "Yes, go", "reply": "a=b"}, {"label": "No", "reply": "no"}])
+        self.assertTrue(cli.notify("Plain notice")["sent"])
+        self.assertNotIn("buttons", c.requests[-1])
+        n = len(c.requests)
+        password = "password: " + "abacate"
+        for bad in ("x", "=x", "x=", "x= ", "a" * 41 + "=x", "a=" + "\u00e9" * 33, "a\nb=x", "a=\udc80"):
+            with self.assertRaisesRegex(core.FinalError, "Button 1 is not valid"):
+                cli.notify("hi", buttons=[bad])
+        with self.assertRaisesRegex(core.FinalError, "9 buttons"):
+            cli.notify("hi", buttons=["a=b"] * 9)
+        for bad in (f"{password}=x", f"x={password}"):
+            with self.assertRaisesRegex(core.FinalError, "REFUSED"):
+                cli.notify("hi", buttons=[bad])
+        self.assertEqual(len(c.requests), n)
+
     def test_never_pretends_it_sent(self) -> None:
         c = self.courier()
         m = self.mcp()
@@ -1305,7 +1324,7 @@ class CommandLine(Base):
         photo = self.folder.with_name(self.folder.name + "-nothing.png")
         for args, phrase in (
             (("notify", "a password: " + "abacate"), "REFUSED"), (("notify", "hi", "--to", "nobody"), "Unknown target"), (("notify", "x" * 1501), "1501 characters"),
-            (("ask", " "), "Empty text"), (("notify", "hi", "--to", "team", "--plain"), "REFUSED"), (("notify", "hi", "--reply-to", missing), "no longer kept"),
+            (("ask", " "), "Empty text"), (("notify", "hi", "--to", "team", "--plain"), "REFUSED"), (("notify", "hi", "--button", "no reply"), "Button 1"), (("notify", "hi", "--reply-to", missing), "no longer kept"),
             (("notify", "hi", "--reply-to", "x"), "reply_to"), (("notify", "hi", "--to", "guest-0123456789ab"), "only be answered"),
             (("send", str(photo)), "does not exist"), (("speak", "\U0001f600"), "nothing to say"), (("mark", "read", "x"), "Nothing was marked"),
         ):
@@ -1313,6 +1332,8 @@ class CommandLine(Base):
             self.assertEqual(r.returncode, 4, (args[0], phrase, r.stderr))
             self.assertIn(phrase, r.stderr)
         self.assertEqual(c.requests, [])
+        self.assertEqual(self.run_cli("notify", "hi", "--button", "Yes=1", "--button", "No=2").returncode, 0)
+        self.assertEqual([b["reply"] for b in c.requests[-1]["buttons"]], ["1", "2"])
         # These may change without anybody changing the request.
         self.assertEqual(self.run_cli("listen", "--account", "nobody", "--once").returncode, 2)
         self.assertEqual(self.run_cli("notify", "hi", "--no-such-option").returncode, 2)

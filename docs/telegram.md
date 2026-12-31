@@ -73,6 +73,21 @@ Telegram gives, never the @username or the name, which anyone can copy.
 
 The text goes without markup: a `*` or a `<` arrives as written.
 
+## Buttons
+
+```bash
+python client/courier.py notify "Publish now? Answer yes or no." --button "Publish=yes" --button "Not now=no"
+```
+
+What comes before the first `=` shows on the button, up to 40 characters; the rest, up to 64 bytes, is what a press sends back. Up to 8 per notice. On WhatsApp
+they are left out without a word, so the text must say how to answer.
+
+- A press arrives as if the person had typed the reply quoting that message: the same `authority`, the same permissions, the same agent. In a group anyone can
+  press, and an altered app can send any text as a press, as it can type it. Decide by `authority`, never by the text.
+- When you, the owner, press, the buttons leave the message. A press of anyone else leaves them there. Each press is one message.
+- Telegram does not say when a press was: `written` does not come, even if the courier was off meanwhile.
+- `--reply-to` a press quotes the message with the buttons, and the marks go on it.
+
 ## More than one account
 
 Each account has an alias. The first WhatsApp is `whatsapp`, and the bot is `telegram`, unless you choose another name. One courier runs them all. If one

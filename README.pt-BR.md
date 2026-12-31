@@ -27,6 +27,7 @@ O agente recebe "B, e me lembra na segunda", com a prova de que foi você quem e
 - receber prints, vídeos e PDFs, e mandar fotos, documentos e áudios;
 - ouvir a [resposta falada](docs/voice.md), em mensagem de voz, se você puser uma chave da ElevenLabs;
 - pôr o carteiro num grupo, com uma permissão para cada pessoa;
+- responder com [botões](docs/telegram.md#buttons), no Telegram;
 - usar WhatsApp, Telegram ou os dois, com [mais de uma conta](docs/telegram.md#more-than-one-account);
 - deixar o [Agent Tray](https://github.com/victortassinari/agent-tray) acordar o agente certo para cada conversa, sem precisar de uma sessão escutando o
   tempo todo. Ele também deixa os seus terminais de agentes a um clique.

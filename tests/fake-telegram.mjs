@@ -67,11 +67,12 @@ export class FakeTelegram {
       if (params.offset) this.updates = this.updates.filter((u) => u.update_id >= params.offset);
       if (this.webhook) { refuse(409, 'Conflict: can\'t use getUpdates method while webhook is active'); return; }
       if (!this.updates.length && params.timeout) await new Promise((next) => { this.waiting.push(next); setTimeout(next, params.timeout * 1000).unref(); });
-      ok(this.updates);
+      // What was not asked for is not given.
+      ok(this.updates.filter((u) => params.allowed_updates.some((k) => u[k])));
     } else if (rest === 'getFile') ok({ file_id: params.file_id, file_path: params.file_id });
     else if (rest === 'getChat') { if (this.chats.has(params.chat_id)) ok({ id: params.chat_id }); else refuse(400, 'Bad Request: chat not found'); }
     else if (rest === 'getChatMember') ok({ status: this.members.get(`${params.chat_id}/${params.user_id}`) ?? 'member' });
-    else if (rest === 'setMessageReaction') ok(true);
+    else if (['setMessageReaction', 'answerCallbackQuery', 'editMessageReplyMarkup'].includes(rest)) ok(true);
     else ok({ message_id: 500 + ++this.n, chat: { id: params.chat_id }, date: 1 });
   }
 
@@ -89,5 +90,15 @@ export class FakeTelegram {
     };
     this.push({ message });
     return message;
+  }
+
+  /** Someone presses a button of a message of the bot. `message`: what changes in it, or null when the server leaves it out. */
+  press(from, data, message = {}, { chat = from, user = {}, ...more } = {}) {
+    const query = {
+      id: String(4_000_000 + ++this.n), from: { id: from, is_bot: false, first_name: 'Someone', ...user }, chat_instance: '1', data,
+      ...(message && { message: { message_id: 1, date: 1, from: this.me, chat: chat < 0 ? { id: chat, type: 'supergroup' } : { id: chat, type: 'private' }, text: 'A or B?', ...message } }), ...more,
+    };
+    this.push({ callback_query: query });
+    return query;
   }
 }

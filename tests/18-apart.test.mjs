@@ -317,6 +317,7 @@ test('Telegram: a message the disk refused is not confirmed to the server, and a
   fs.writeFileSync(x.c.incoming, '');
   x.tg.receive(TG_OWNER, 'first');
   x.tg.receive(TG_OWNER, 'second');
+  x.tg.press(TG_OWNER, 'pressed');
   await until(() => x.logs.some((l) => l.startsWith('incoming_not_saved')));
   await until(() => x.notices.length);
   const refused = () => x.logs.filter((l) => l.includes('save_incoming')).length;
@@ -324,15 +325,16 @@ test('Telegram: a message the disk refused is not confirmed to the server, and a
   await until(() => refused() > before + 6);
   assert.deepEqual(x.notices, [locale('en').service.diskBody], 'said once on the computer');
   await x.run(2);
-  assert.deepEqual([x.tg.updates.length, x.replies().length, x.engine.state.status], [2, 0, 'connected']);
+  assert.deepEqual([x.tg.updates.length, x.replies().length, x.engine.state.status], [3, 0, 'connected']);
+  assert.ok(!x.tg.calls.some((c) => c.method === 'answerCallbackQuery'), 'a press that was not kept is not ended');
   await x.stop();
   fs.rmSync(x.c.incoming);
   fs.mkdirSync(x.c.incoming);
   await x.start();
-  await until(() => x.replies().length === 2, () => x.run(1, 1000));
+  await until(() => x.replies().length === 3, () => x.run(1, 1000));
   await until(() => !x.tg.updates.length);
   await x.run(2);
-  assert.deepEqual(x.replies().map((r) => r.text), ['first', 'second']);
+  assert.deepEqual(x.replies().map((r) => r.text), ['first', 'second', 'pressed']);
 });
 
 test('Telegram: with another bot, a message with a repeated number is delivered, and nothing links to those of the bot before', async () => {
@@ -358,6 +360,14 @@ test('Telegram: with another bot, a message with a repeated number is delivered,
   const quotes = [old, fresh].map((p) => x.tg.sent.find((s) => s.params.text.includes(p === old ? 'to the first' : 'to the second')).params.reply_parameters?.message_id);
   assert.deepEqual([quotes, x.receipt(old).quoted, x.receipt(fresh).quoted], [[undefined, two.m.message_id], false, true]);
   assert.match(x.receipt(fresh).messageId, /^p1000000009:\d+$/);
+
+  // A press on a message of the bot before: the server only gives it to that one, so it is not of this account.
+  x.tg.press(TG_OWNER, 'old press', { message_id: number, from: BOT });
+  const pressed = x.tg.press(TG_OWNER, 'new press', { message_id: Number(x.receipt(fresh).messageId.split(':')[1]) });
+  await until(() => x.replies().some((r) => r.text === 'new press'), () => x.run(1, 1000));
+  assert.equal(x.replies().find((r) => r.text === 'new press').inReplyTo, fresh.id);
+  assert.ok(!x.replies().some((r) => r.text === 'old press'));
+  await until(() => x.tg.calls.some((c) => c.method === 'editMessageReplyMarkup' && c.params.message_id === pressed.message.message_id));
 
   // Back to the first: its ids are the ones already on disk.
   await x.changeBot(BOT.id, TOKEN);
