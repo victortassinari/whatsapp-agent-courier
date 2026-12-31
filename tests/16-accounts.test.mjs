@@ -20,7 +20,7 @@ import { ACCOUNT, OWNER, deleteDir, newDir, receipt, replies, request, writeCont
 const TG_OWNER = 1000000002;
 const wait = async (see, what) => { for (let i = 0; i < 400; i++) { const r = see(); if (r) return r; await new Promise((n) => { setTimeout(n, 25); }); } throw new Error(`it did not happen: ${what}`); };
 
-async function build(contacts, before = () => {}) {
+async function build(contacts, before = () => {}, options = {}) {
   const dir = newDir();
   const c = paths(dir);
   const x = { dir, c, zap: new FakeWhatsapp(), tg: await new FakeTelegram().listen(), said: [] };
@@ -31,7 +31,7 @@ async function build(contacts, before = () => {}) {
   writeJson(t.bot, { token: TOKEN, username: BOT.username });
   writeJson(t.pairing, { salt: 's', target: numberDigest('s', String(TG_OWNER)), created: 1 });
   before(x);
-  x.hub = new Hub({ c, log() {}, notify: async () => true, say: (s) => x.said.push(s), package: x.zap.package, telegram: { base: x.tg.base, pollSeconds: 2, retry: 20 }, step: 50, pair: true, onCode: () => setTimeout(() => x.zap.pair(), 20) });
+  x.hub = new Hub({ c, log() {}, notify: async () => true, say: (s) => x.said.push(s), package: x.zap.package, telegram: { base: x.tg.base, pollSeconds: 2, retry: 20 }, step: 50, pair: true, ...options, onCode: () => setTimeout(() => x.zap.pair(), 20) });
   x.done = x.hub.run();
   x.state = () => readJson(c.state, {});
   x.account = (alias) => x.state().accounts?.find((a) => a.alias === alias);
@@ -176,6 +176,34 @@ test('step by step, with the real commands: only Telegram, and then a WhatsApp b
     tg.close();
     deleteDir(dir);
   }
+});
+
+test('an account that lost its login is told through the other one, and says by itself when it is back', async () => {
+  const x = await build(BOTH, () => {}, { backup: { down: 400, up: 100 } });
+  const file = accountPaths(x.c, 'telegram').bot;
+  const later = (n) => fs.utimesSync(file, new Date(), new Date(Date.now() + n * 1000));
+  try {
+    await x.on('whatsapp');
+    await x.on('telegram');
+    writeJson(x.c.config, { language: 'pt-BR', quietHours: null });
+    x.tg.token = 'other';
+    later(5);
+    await wait(() => x.account('telegram').connection.reason === 'token_refused', 'refused');
+    const held = request(x.c, 'for the bot', { to: 'telegram' });
+    const told = await wait(() => x.zap.sent.find((m) => m.text.includes('sem conexão')), 'told');
+    assert.equal(told.jid, `${OWNER}@s.whatsapp.net`);
+    assert.match(told.text, /Courier · connection[\s\S]*A conta "telegram" \(Telegram\) está sem conexão desde \d\d:\d\d\.\nO Telegram recusou o token/);
+    assert.ok(!told.text.includes(TOKEN.split(':')[1]));
+    x.tg.token = TOKEN;
+    later(10);
+    await x.sent(held);
+    fs.rmSync(accountPaths(x.c, 'telegram').counter, { force: true }); // the pause between two messages is real time here
+    const back = await wait(() => x.tg.sent.find((m) => m.params.text.includes('Fiquei fora do ar')), 'back');
+    assert.equal(back.params.chat_id, TG_OWNER);
+    assert.match(back.params.text, /1 mensagem esperou aqui/);
+    await wait(() => !readJson(x.c.backupNotice).telegram.from, 'closed');
+    assert.equal([...x.zap.sent, ...x.tg.sent].filter((m) => /Courier · connection/.test(m.text ?? m.params?.text)).length, 2);
+  } finally { await x.end(); }
 });
 
 /** Both accounts with a send that only ends when `release` is called. */

@@ -70,6 +70,9 @@ export const readReceipts = (c) => listJson(c.receipts).map((n) => readJson(path
 /** Short error name for the log and state. The error message does not go in: it may carry a number or text. */
 const errorCode = (e) => (e instanceof EngineError ? e.code : `error_${e?.output?.statusCode ?? e?.code ?? e?.name ?? 'unknown'}`);
 
+/** Name of a new request in the queue: the time it was made, and something random. */
+export const noticeId = (now) => `${String(now).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
+
 export class Service {
   /**
    * @param {{ c: object, engine: object, log: Function, notify: Function, say?: Function, now?: () => number }} o
@@ -1016,7 +1019,7 @@ export class Service {
   #guestLeftOut() {
     this.log('guest_left_out');
     if (!this.guests.firstRefusalToday()) return;
-    this.#attempt('tell_guest_limit', () => this.#tellOwner(this.#L().service.guestLimit(this.account), { project: 'guests' }));
+    this.#attempt('tell_guest_limit', () => this.tellOwner(this.#L().service.guestLimit(this.account), { project: 'guests' }));
   }
 
   /**
@@ -1025,15 +1028,41 @@ export class Service {
    */
   #tellUnconfirmed(item) {
     if (this.engine.network !== 'telegram' || (item.agent === 'Courier' && item.project === 'unconfirmed')) return;
-    this.#tellOwner(this.#L().service.unconfirmed({ agent: item.agent, project: item.project, tag: item.tag, to: item.to }),
+    this.tellOwner(this.#L().service.unconfirmed({ agent: item.agent, project: item.project, tag: item.tag, to: item.to }),
       { project: 'unconfirmed', account: this.account, ...(item.urgent || item.now ? { now: true } : {}) });
   }
 
   /** A notice of the courier itself, through the queue, as any other. */
-  #tellOwner(text, extra) {
-    const id = `${String(this.now()).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
+  tellOwner(text, extra, id = noticeId(this.now())) {
     const tag = `#${[...randomBytes(4)].map((b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('')}`;
     writeJson(path.join(this.c.outbox, `${id}.json`), { id, tag, type: 'notice', text, urgent: false, agent: 'Courier', ...extra });
+  }
+
+  /** Takes a notice of the courier itself back from the queue, without a trace. False if it already left, or is leaving. */
+  withdraw(id) {
+    const receipt = this.shared.receipts.find((r) => r.id === id);
+    if (this.leaving === id || (receipt && receipt.state !== 'queued')) return false;
+    fs.rmSync(path.join(this.c.outbox, `${id}.json`), { force: true });
+    fs.rmSync(path.join(this.c.receipts, `${id}.json`), { force: true });
+    this.shared.receipts = this.shared.receipts.filter((r) => r !== receipt);
+    this.sendFailures.delete(id);
+    return true;
+  }
+
+  /** How this account is, for `backup.mjs` to tell the owner about it, or through it. */
+  get health() {
+    const { reason } = this.connection;
+    return {
+      network: this.engine.label,
+      connected: this.connected,
+      // Nobody lost it: it is being set up, or was never finished, or somebody is stopping it.
+      ignored: this.stopping || this.pairRequested || !this.everConnected || reason === 'no_contacts',
+      starting: ['connecting', 'opening'].includes(reason) && this.now() - this.started < 60_000,
+      /** What the person has to do, or null if it comes back by itself. */
+      reason: this.#L().service.outages[reason] ?? null,
+      reachesOwner: this.connected && !!this.contacts && !!this.pairing && !this.#targetReason() && this.now() >= this.pausedUntil && typeof this.#addressFor(null) === 'string',
+      waiting: this.receipts.filter((r) => r.state === 'queued').length,
+    };
   }
 
   /** Without a saved target the owner has not confirmed their own number yet: everything waits on disk. */

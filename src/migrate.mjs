@@ -490,7 +490,7 @@ function targetInTheWay(dest) {
   const pid = readJson(path.join(dest, 'lock.json'), null)?.pid;
   if (listFiles(path.join(dest, 'session')).length || (pid && isAlive(pid))) return 'target_login';
   const known = new Set(['courier.log.1', 'session', 'incoming', 'outbox', 'receipts', 'replies', 'transcribe', 'read', 'listeners', 'attachments', 'received', 'commands', 'reactions', 'state.json',
-    'config.json', 'counter.json', 'pairing.json', 'seen.json', 'quotes.json', 'guests.json', 'guest-replies', 'groups.json', 'stopped-by-owner', 'diagnosis.json', 'lock.json', 'code.json', 'courier.log',
+    'config.json', 'counter.json', 'pairing.json', 'seen.json', 'quotes.json', 'guests.json', 'guest-replies', 'backup-notice.json', 'groups.json', 'stopped-by-owner', 'diagnosis.json', 'lock.json', 'code.json', 'courier.log',
     ...VOICE_FILES]);
   return listFiles(dest).some((e) => !known.has(e.name)) ? 'target_not_empty' : null;
 }

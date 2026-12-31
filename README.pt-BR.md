@@ -29,6 +29,7 @@ O agente recebe "B, e me lembra na segunda", com a prova de que foi você quem e
 - pôr o carteiro num grupo, com uma permissão para cada pessoa;
 - responder com [botões](docs/telegram.md#buttons), no Telegram;
 - usar WhatsApp, Telegram ou os dois, com [mais de uma conta](docs/telegram.md#more-than-one-account);
+- saber por uma conta que [a outra perdeu a conexão](docs/telegram.md#when-an-account-loses-its-connection);
 - deixar o [Agent Tray](https://github.com/victortassinari/agent-tray) acordar o agente certo para cada conversa, sem precisar de uma sessão escutando o
   tempo todo. Ele também deixa os seus terminais de agentes a um clique.
 

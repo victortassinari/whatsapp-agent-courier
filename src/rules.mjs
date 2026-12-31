@@ -25,6 +25,8 @@ export const DEFAULT_CONFIG = {
   filterOwnerSecrets: true,
   /** Let web links through in every conversation, even with a long code inside. Never in voice messages or in the content of files. */
   allowLinks: false,
+  /** With more than one account: tell the owner, through another one, that an account lost its connection, and that it is back. */
+  backupNotice: true,
   /** Language of the messages people read: `en` or `pt-BR`. */
   language: 'en',
   /** Aliases of the conversations agents answer by voice. Only the client uses it, to fill in `reply_with`. */
@@ -56,6 +58,7 @@ export function readConfig(raw) {
     filterOwnerSecrets: b.filterOwnerSecrets !== false,
     // Only `true`, spelled like that, turns it on.
     allowLinks: b.allowLinks === true,
+    backupNotice: b.backupNotice !== false,
     language: b.language === 'pt-BR' ? 'pt-BR' : 'en',
     replyWithVoice: Array.isArray(b.replyWithVoice) ? b.replyWithVoice.filter(isAlias) : p.replyWithVoice,
     /** In bytes; in the configuration file, in MB: { "files": { "mediaMB": 64, "documentMB": 100, "receivedMB": 200 } }. */

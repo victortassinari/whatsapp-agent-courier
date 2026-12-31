@@ -61,6 +61,8 @@ export function paths(dir = defaultDir()) {
     // What people who are not registered wrote, apart from `replies/`, so only `listen --account` sees it. It only exists if some account takes guests.
     guestReplies: path.join(dir, 'guest-replies'),
     guests: path.join(dir, 'guests.json'),
+    // Which account is out, since when, and what the owner already heard about it. Aliases and times only.
+    backupNotice: path.join(dir, 'backup-notice.json'),
     contacts: path.join(dir, 'contacts.json'),
     // The voice key, written by the owner, and what the voice cost. Only the client opens them; here, only the migration carries them along.
     voice: path.join(dir, 'voice.env'),
