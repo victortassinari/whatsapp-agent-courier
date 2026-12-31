@@ -206,6 +206,7 @@ Create `config.json` in the data folder with only what you want to change. It ta
   "react": true,
   "filterOwnerSecrets": true,
   "allowLinks": false,
+  "backupNotice": true,
   "language": "en",
   "replyWithVoice": [],
   "files": { "mediaMB": 64, "documentMB": 100, "receivedMB": 200, "perRequest": 10 }
@@ -226,6 +227,7 @@ Create `config.json` in the data folder with only what you want to change. It ta
 - `allowLinks: true` lets web links through **in every conversation**, even with a long code or token inside (a sign-in link, for example). Everyone in the
   conversation can open them. The text around the link is still checked, a link with user and password in the address is still refused, and `speak` and the
   content of files do not change.
+- `backupNotice`: with more than one account, one that lost its connection is told through another. See [when an account loses its connection](telegram.md#when-an-account-loses-its-connection).
 - One message goes out at a time. A large file that takes minutes to go out holds the next notices, never what arrives.
 - The interval never goes below 10 seconds, even if the file asks for it.
 - `maxLength`: the longest text of one message, in characters, up to 3000. A longer one is refused.
@@ -276,6 +278,7 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 | `src/programs.mjs`, `python.mjs` | find outside programs by full path, never by name in the current folder |
 | `src/guests.mjs` | people who are not registered: aliases and daily limits |
 | `src/hub.mjs` | all the accounts in one process: one service for each |
+| `src/backup.mjs` | tells the owner, through another account, that one lost its connection |
 | `src/service.mjs` | the cycle of one account: queue, sending, and delivery of what arrives |
 | `src/telegram.mjs`, `telegramsetup.mjs` | what talks to Telegram, with the same functions as the WhatsApp one; its setup |
 | `src/engine.mjs`, `package.mjs`, `session.mjs` | what talks to WhatsApp, and the login on disk |
@@ -299,6 +302,7 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `quotes.json` | no: aliases and message ids; in a group, also the internal code or number of the author | no | the last 300 messages |
 | `guest-replies/` | no: aliases, and the name each guest chose | yes, only with guests on | `keepDays` |
 | `guests.json` | yes, of the guests who wrote lately, and the secret behind the aliases | no | the numbers, about a day; the secret, you delete it |
+| `backup-notice.json` | no: aliases, and since when an account is out | no | the account leaves `contacts.json` |
 | `link.json`, `linked.json` | no: the one-time code of `npm run telegram` | no | the code is used, or 15 minutes |
 | `incoming/` | yes, the address of who wrote, and the profile name | yes | the message being delivered; usually, seconds |
 | `incoming/*.damaged` | may have | may have | `keepDays` (14 days) |

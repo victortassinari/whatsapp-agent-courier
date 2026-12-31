@@ -3,19 +3,21 @@
  * hold up the others. The list comes from `contacts.json` and is read again all the time: an account added or removed there starts or stops by
  * itself.
  */
+import { BackupNotice } from './backup.mjs';
 import { MAIN_ACCOUNT, readAccounts } from './contacts.mjs';
 import { Engine } from './engine.mjs';
 import { accountPaths, readJson, writeJson } from './files.mjs';
+import { readConfig } from './rules.mjs';
 import { Service, readReceipts } from './service.mjs';
 import { Telegram } from './telegram.mjs';
 
 export class Hub {
   /**
    * @param {{ c: object, log: Function, notify: Function, say?: Function, package?: object, telegram?: object, step?: number, account?: string,
-   *   pair?: boolean, saveTarget?: boolean, onCode?: Function }} o
-   * `package` and `telegram` (options of the channel) are replaced in tests. `pair`, `saveTarget` and `onCode` are for `account` only.
+   *   pair?: boolean, saveTarget?: boolean, onCode?: Function, backup?: object }} o
+   * `package`, `telegram` (options of the channel) and `backup` (times of the notice) are replaced in tests. `pair`, `saveTarget` and `onCode` are for `account` only.
    */
-  constructor({ c, log, notify, say = console.log, package: pkg, telegram = {}, step = 1500, account = MAIN_ACCOUNT, onCode = null, ...asked }) {
+  constructor({ c, log, notify, say = console.log, package: pkg, telegram = {}, step = 1500, account = MAIN_ACCOUNT, onCode = null, backup = {}, ...asked }) {
     Object.assign(this, { c, log, notify, say, package: pkg, telegram, step, account, onCode, asked });
     this.running = new Map(); // alias -> { service, done, network }
     this.listed = []; // aliases of the file: one that is still starting, or down for a moment, keeps what is in the queue for it
@@ -24,6 +26,10 @@ export class Hub {
     this.before = readJson(c.state, {});
     this.exitCode = 0;
     this.stopping = false;
+    this.backup = new BackupNotice({
+      c, log, config: () => readConfig(readJson(c.config)), listed: () => this.listed, receipts: () => this.shared.receipts,
+      accounts: () => [...this.running].map(([alias, { service }]) => ({ alias, primary: alias === this.primary, service })), ...backup,
+    });
   }
 
   /** Starts what is missing and stops what left the file. With a bad file, what is running goes on. */
@@ -91,6 +97,7 @@ export class Hub {
   async run() {
     while (!this.stopping) {
       try { this.#sync(); } catch (e) { this.log('passing_failure', { where: 'accounts', code: e?.code ?? e?.name ?? 'unknown' }); }
+      if (!this.stopping && !this.reason) this.backup.look(); // with a bad file there is no telling which accounts exist
       await new Promise((r) => { const t = setTimeout(r, this.step); this.wake = () => { clearTimeout(t); r(); }; });
     }
     await Promise.all([...this.running.values()].map((x) => x.done));

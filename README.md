@@ -29,6 +29,7 @@ The agent receives "B, and remind me on Monday", with proof that you wrote it, a
 - put the courier in a group, with one permission per person;
 - answer with [buttons](docs/telegram.md#buttons), on Telegram;
 - use WhatsApp, Telegram or both, with [more than one account](docs/telegram.md#more-than-one-account);
+- hear through one account that [the other lost its connection](docs/telegram.md#when-an-account-loses-its-connection);
 - let [Agent Tray](https://github.com/victortassinari/agent-tray) wake the right agent for each conversation, so that nobody has to keep a session
   listening. It also keeps your agent terminals one click away.
 

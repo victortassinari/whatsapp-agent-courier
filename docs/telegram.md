@@ -137,6 +137,18 @@ In `contacts.json` it is like this. Nothing changes in a file with a single What
 **To remove an account,** run `npm run stop`, delete it from `accounts` and delete its folder, `accounts/<alias>`, in the data folder. On Telegram, also use
 `/revoke` in @BotFather.
 
+### When an account loses its connection
+
+With two accounts or more, an account that stays 5 minutes in a row without a connection is told to you **through another one that is working**, in your private
+conversation there: which account, since when, how many messages wait, and what to do, if it needs you (the login ended, the token was refused). When it has
+been connected for 1 minute, it says by itself from when to when it was out, also if nobody could tell you before.
+
+- The time the computer slept, or the courier was stopped, does not count, and neither does an account that was never connected.
+- With no other account connected, nothing is sent, and nothing is kept to send later as old news.
+- In the quiet hours it waits. If the account is back before they end, you only get the second notice.
+- An account that comes and goes gives at most one pair of notices every 30 minutes.
+- `"backupNotice": false`, in `config.json`, turns it off. The notice on the computer stays as it was.
+
 ## Guests: people who are not registered
 
 **Off by default, and no command turns it on.** With it on, anyone who finds the bot or the number can write to it in private and reach the agent that
