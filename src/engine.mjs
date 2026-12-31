@@ -262,9 +262,10 @@ export class Engine {
     this.stopping = true;
     const s = this.socket;
     this.socket = null;
-    if (!s) return true;
+    // Also without a connection: a download goes on by itself after a drop.
     for (const giveUp of this.opening) giveUp();
     for (const stream of this.downloading) stream.destroy(new EngineError('disconnected'));
+    if (!s) return true;
     let clean = true;
     const deadline = defer(8000);
     try {
