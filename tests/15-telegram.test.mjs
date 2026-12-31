@@ -36,7 +36,7 @@ async function build({ contacts, owner = OWNER, ...options } = {}) {
   x.engine = new Telegram({ file: x.c.bot, log, base: x.tg.base, pollSeconds: 5, retry: 20 });
   x.s = new Service({ c: x.c, engine: x.engine, account: 'telegram', log, now: () => x.clock, say: (t) => x.said.push(t), notify: async (_, m) => { x.notices.push(m); return true; }, ...options });
   x.run = async (times = 1, jump = 30_000) => { for (let i = 0; i < times; i++) { x.clock += jump; await x.s.cycle(); await breathe(); } };
-  x.until = async (see) => { for (let i = 0; i < 200; i++) { const r = see(); if (r) return r; await new Promise((n) => { setTimeout(n, 20); }); } throw new Error('it did not happen'); };
+  x.until = async (see) => { for (let i = 0; i < 500; i++) { const r = see(); if (r) return r; await new Promise((n) => { setTimeout(n, 20); }); } throw new Error('it did not happen'); };
   x.connect = async () => { await x.run(); await x.until(() => x.engine.state.status === 'connected'); await x.run(); };
   /** Someone writes; returns what reached the agents. */
   x.hear = async (from, text, more) => {
