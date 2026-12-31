@@ -474,6 +474,23 @@ class Listening(Base):
         self.assertEqual(json.loads(p.stdout.readline())["text"], "hi")
         self.assertEqual(me.read_replies(), [])
 
+    def test_what_was_listened_does_not_come_again_in_read(self) -> None:
+        c = self.courier()
+        me, other = (core.Client(n, "demo", reader=f"session of {n}", folder=self.folder) for n in ("Codex", "Claude Code"))
+        group = {"agent": core.ANY_AGENT, "project": "demo"}
+        for text, to in (("mine", self.ME), ("whole project", group), ("no name", "inbox")):
+            c.reply(text, None, to, ago=10)
+        heard: list[str] = []
+        me.listen(lambda line: heard.append(json.loads(line)["text"]), timeout=0.5, step=0.1)
+        self.assertEqual(heard, ["mine", "whole project"])
+        c.reply("later", None, self.ME)
+        self.assertEqual([x["text"] for x in me.read_replies()], ["no name", "later"], "what nobody delivered is not lost")
+        self.assertEqual([x["text"] for x in other.read_replies()], ["whole project", "no name"], "another agent of the project has its own list")
+        c.reply("no name again", None, "inbox", ago=10)
+        other.listen(lambda line: heard.append(json.loads(line)["text"]), timeout=0.5, step=0.1, inbox=True)
+        self.assertIn("no name again", heard)
+        self.assertEqual(me.read_replies(), [])
+
     def test_jumping_wsl_clock_does_not_change_time(self) -> None:
         cl = core.Client("t", "t", folder=self.folder)
         wall = time.time

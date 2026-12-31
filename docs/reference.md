@@ -59,7 +59,8 @@ notice that the agent closed.
 
 On Windows use PowerShell or Git Bash, not cmd.exe, inside third-party repositories: cmd.exe runs a program planted in the current folder first.
 
-If it restarts, it continues where it stopped. Only a drop at the moment of delivery can repeat the last one.
+If it restarts, it continues where it stopped. Only a drop at the moment of delivery can repeat the last one. What `listen` delivered does not come again in
+`read`, nor in the `read_replies` of the MCP.
 
 | What arrives | `listen` | `listen --inbox` |
 | --- | --- | --- |
