@@ -25,7 +25,11 @@ OVERLAP = 8192
 
 
 class Refused(Exception):
-    """A file that cannot be sent, with the reason ready to show."""
+    """A file that cannot be sent, with the reason ready to show. `passing`: the same request may work in a while."""
+
+    def __init__(self, reason: str, passing: bool = False):
+        super().__init__(reason)
+        self.passing = passing
 
 
 # ------------------------------------------------------------------ paths
@@ -134,7 +138,7 @@ def check(text: str, data_folder: Path, lim: dict[str, int], as_document: bool) 
             raise Refused("the file does not exist")
         size = real.stat().st_size
     except OSError as e:
-        raise Refused(f"could not open it ({type(e).__name__})") from e
+        raise Refused(f"could not open it ({type(e).__name__})", passing=True) from e
     if not size:
         raise Refused("the file is empty")
     name = clean_name(requested.name)
@@ -184,13 +188,13 @@ def copy(source: Path, target: Path, size: int, find: Callable[[str], str | None
                 digest.update(chunk)
                 writer.write(chunk)
         if copied != size:
-            raise Refused("the file changed during the copy; try again")
+            raise Refused("the file changed during the copy; try again", passing=True)
         found = _secret_in_content(target, find)
         if found:
             raise Refused(f"the content seems to have a secret or personal data ({found})")
     except OSError as e:
         shutil.rmtree(target.parent, ignore_errors=True)
-        raise Refused(f"could not copy it ({type(e).__name__})") from e
+        raise Refused(f"could not copy it ({type(e).__name__})", passing=True) from e
     except Refused:
         shutil.rmtree(target.parent, ignore_errors=True)
         raise
