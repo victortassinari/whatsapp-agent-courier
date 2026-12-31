@@ -99,14 +99,21 @@ export async function checkDigest(file, { size, sha256 }) {
   return read === size && digest.digest('hex') === sha256 ? null : 'file_changed';
 }
 
+/**
+ * The name a received file is kept with. The sender chooses it, and an agent may put the path in a command line: only letters, numbers, space and
+ * `. _ - + , @ ( )` stay, so no name closes a quote or calls another command in any shell. Files going out keep the name they have.
+ */
+const shellSafe = (name) => name.replace(/[^\p{L}\p{M}\p{N} ._+,@()-]/gu, '_');
+
 const TYPES = [['image/', 'photo'], ['video/', 'video'], ['audio/', 'audio']];
 
 /**
- * Keeps a received file in `received/YYYY-MM-DD/`, named `Type - WhatsApp (YYYY-MM-DD) - NN name.ext` (or `Telegram`), never overwriting. Marks the file as
+ * Keeps a received file in `received/YYYY-MM-DD/`, named `Type - WhatsApp (YYYY-MM-DD) - NN name.ext` (or `Telegram`), never overwriting. The start of the name
+ * keeps it from being one reserved by Windows, and the number, from being one that already exists. Marks the file as
  * coming from the internet, so Windows warns before opening it.
  */
 export function keepReceived(temporary, suggested, { received, day, label = 'WhatsApp' }) {
-  const name = cleanName(suggested);
+  const name = shellSafe(cleanName(suggested));
   const mime = mimeOf(name);
   const type = TYPES.find(([p]) => mime.startsWith(p))?.[1] ?? 'document';
   const folder = path.join(received, day);

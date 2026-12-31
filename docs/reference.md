@@ -152,7 +152,8 @@ Refused in any conversation: `.env`, `.pem`, `.key`, `id_rsa`, `credentials` and
 (`.ssh`, `.aws` and others); the courier's data folder; and text files that look like a secret or a CPF. **PDF, Office, ZIP and images have no content
 check.** The lists live in `shared/`.
 
-**Receiving.** It stays in `received/YYYY-MM-DD/`, in the data folder. Nothing is opened or executed. What passes the limit, or does not download in three
+**Receiving.** It stays in `received/YYYY-MM-DD/`, in the data folder. Nothing is opened or executed. In the name, what a shell could understand (quotes,
+`$`, `&` and the like) becomes `_`. What passes the limit, or does not download in three
 attempts, becomes a notice to see on the phone. Nothing is deleted on its own:
 
 ```bash
