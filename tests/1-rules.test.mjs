@@ -211,6 +211,22 @@ test('received name: cleaned, inside the folder and without overwriting', () => 
   if (process.platform === 'win32') assert.match(fs.readFileSync(`${path.join(op.received, a.file)}:Zone.Identifier`, 'utf8'), /ZoneId=3/);
 });
 
+test('received name: nothing a shell understands, with the extension kept and no file on top of another', () => {
+  const source = path.join(dir, 'downloaded-shell');
+  fs.writeFileSync(source, 'contents');
+  const op = { received: path.join(dir, 'received-shell'), day: '2026-12-29' };
+  const kept = (name) => keepReceived(source, name, op).file.replace(/^.* - \d\d /, '');
+  for (const [raw, clean] of [
+    ['$(calc).pdf', '_(calc).pdf'], ['a`id`.txt', 'a_id_.txt'], ["it's; rm -rf ~ & x.png", 'it_s_ rm -rf _ _ x.png'], ['%PATH%!x!^.zip', '_PATH__x__.zip'],
+    // Curly quotes close a string in PowerShell.
+    ['a\u2019; b \u201cc\u201d.docx', 'a__ b _c_.docx'], ['#{x}[1]=~.csv', '__x__1___.csv'], ['x.p$f', 'x.p_f'],
+    ['Relat\u00f3rio (1), v2_final+a@b.pdf', 'Relat\u00f3rio (1), v2_final+a@b.pdf'], ['con.txt', '_con.txt'], ['$$$', '___'],
+  ]) assert.equal(kept(raw), clean);
+  assert.equal(kept('a$.txt'), kept('a&.txt'));
+  assert.equal(fs.readdirSync(path.join(op.received, op.day)).filter((n) => !n.includes(':')).length, 12, 'the same clean name, in two files');
+  assert.equal(cleanName("it's $5.pdf"), "it's $5.pdf", 'what goes out keeps its name');
+});
+
 test('file to send: class, limits and second check', () => {
   assert.deepEqual([sendingKind('a.PNG'), sendingKind('a.mp4'), sendingKind('a.pdf'), sendingKind('a.png', true)], ['image', 'video', 'document', 'document']);
   assert.equal(fileLimits({ files: { mediaMB: 9999 } }).mediaMB, 100 * 1024 * 1024, 'does not go past the ceiling');
