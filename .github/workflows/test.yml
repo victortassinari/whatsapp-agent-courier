@@ -1,7 +1,7 @@
 name: test
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -11,6 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
+        # One does not need the other: side by side, the answer comes in half the time.
+        suite: ["test", "test:py"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -29,5 +31,4 @@ jobs:
         shell: bash
         run: printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
-      - run: npm test
-      - run: npm run test:py
+      - run: npm run ${{ matrix.suite }}
