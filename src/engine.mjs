@@ -74,6 +74,7 @@ export class Engine {
     this.sent = new Map(); // the last ones, so the recipient's phone can ask again for one that did not open
     this.handlers = { receive() {}, confirm() {}, changed() {}, ignore: () => false };
     this.downloading = new Set(); // downloads in progress, so stopping does not wait for them
+    this.opening = new Set(); // functions that give up on the ones the server has not answered yet
     this.lastCopy = 0;
     this.needsSaving = false;
   }
@@ -262,6 +263,7 @@ export class Engine {
     const s = this.socket;
     this.socket = null;
     if (!s) return true;
+    for (const giveUp of this.opening) giveUp();
     for (const stream of this.downloading) stream.destroy(new EngineError('disconnected'));
     let clean = true;
     const deadline = defer(8000);
@@ -333,7 +335,18 @@ export class Engine {
     // A video note is a common video with another name, which the package does not know how to download.
     const { ptvMessage, ...rest } = content;
     const target = { ...msg, key, message: ptvMessage ? { videoMessage: ptvMessage } : rest };
-    const stream = await this.#withTimeout(this.package.downloadMedia(target, { logger: SILENT, requestAgain: this.socket.updateMediaMessage }));
+    const opening = this.package.downloadMedia(target, { logger: SILENT, requestAgain: this.socket.updateMediaMessage });
+    let giveUp;
+    const stopped = new Promise((_, no) => { giveUp = () => no(new EngineError('disconnected')); });
+    this.opening.add(giveUp);
+    let stream;
+    try {
+      stream = await Promise.race([this.#withTimeout(opening), stopped]);
+      if (this.stopping) throw new EngineError('disconnected');
+    } catch (e) {
+      opening.then((late) => late.destroy(), () => {}); // nobody will read it
+      throw e;
+    } finally { this.opening.delete(giveUp); }
     this.downloading.add(stream);
     let stalled;
     const watch = () => { clearTimeout(stalled); stalled = setTimeout(() => stream.destroy(new EngineError('media_stalled')), MEDIA_WAIT); };

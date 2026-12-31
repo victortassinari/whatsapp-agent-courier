@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, test } from 'node:test';
 import { doctor, stop } from '../src/courier.mjs';
 import { numberDigest } from '../src/contacts.mjs';
@@ -414,4 +415,49 @@ test('a connection that falls on every download does not hold the conversation f
   assert.deepEqual([x.texts(), tries > 2], [[], true]);
   for (let i = 0; i < 15; i++) await cycle();
   assert.deepEqual(x.replies().map((r) => [r.text, r.attachments.length]), [['look', 1], ['behind it', 0]]);
+});
+
+test('many files that fail in one conversation share the two minutes, and a later one has its own', async () => {
+  const x = await whatsapp();
+  const { downloadMedia } = x.zap.package;
+  let tries = 0;
+  x.zap.package.downloadMedia = async () => { tries++; throw new Error('media offline'); };
+  for (let i = 0; i < 10; i++) x.zap.file(OWNER, 'image', `photo ${i}`, { mime: 'image/jpeg' });
+  x.zap.receive(OWNER, 'behind them');
+  await x.run(5);
+  await until(() => x.replies().length === 11, () => x.run(1, 1000));
+  assert.deepEqual([tries, x.replies().at(-1).text], [5 + 9, 'behind them'], 'one try for each of the others');
+  await x.run(6);
+  x.zap.file(OWNER, 'image', 'a new one', { mime: 'image/jpeg' });
+  await x.run(2);
+  assert.equal(x.replies().length, 11);
+  x.zap.package.downloadMedia = downloadMedia;
+  await x.run(3);
+  assert.equal(x.replies().at(-1).attachments[0].type, 'photo');
+});
+
+test('the time the computer was suspended does not count as time without a connection', async () => {
+  const x = await whatsapp();
+  x.zap.package.downloadMedia = async () => { x.zap.drop(428); throw new Error('dropped'); };
+  x.zap.file(OWNER, 'image', 'photo', { mime: 'image/jpeg', caption: 'look' });
+  await x.run(3);
+  await x.run(1, 8 * 3_600_000);
+  await x.run(5);
+  assert.deepEqual(x.texts(), []);
+  await x.run(20);
+  assert.deepEqual(x.texts(), ['look']);
+});
+
+test('stopping does not wait for a download the server has not answered, and what it answers later is thrown away', async () => {
+  const x = await whatsapp();
+  const g = gate();
+  const stream = new PassThrough();
+  x.zap.package.downloadMedia = async () => { await g.wait(); return stream; };
+  x.zap.file(OWNER, 'image', 'photo', { mime: 'image/jpeg' });
+  await x.run();
+  await until(() => g.reached);
+  await x.stop();
+  assert.equal(listJson(x.c.incoming).length, 1, 'it is downloaded next time');
+  g.release();
+  await until(() => stream.destroyed);
 });

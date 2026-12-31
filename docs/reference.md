@@ -156,7 +156,7 @@ check.** The lists live in `shared/`.
 
 **Receiving.** It stays in `received/YYYY-MM-DD/`, in the data folder. Nothing is opened or executed. In the name, what a shell could understand (quotes,
 `$`, `&` and the like) becomes `_`. What passes the limit, or does not download in two
-minutes of attempts, each after a longer wait, becomes a notice to see on the phone. After ten minutes without a connection the text is delivered
+minutes of attempts, each after a longer wait (the two minutes are for the whole conversation, not for each file), becomes a notice to see on the phone. After ten minutes without a connection the text is delivered
 without its file. While a file downloads, the next messages of the same conversation wait for it, to keep the order; the
 other conversations do not. Up to three files download at once in each account. Nothing is deleted on its own:
 
