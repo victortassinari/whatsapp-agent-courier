@@ -551,7 +551,12 @@ export class Service {
       }
       this.unreadable.delete(name);
       const { item, error } = validateRequest(read.data, name, config, this.owner, [...this.names, ...this.elsewhere]);
-      if (item) { if (this.#isMine(item)) items.push(item); } else if (this.primary) this.#attempt('refuse_request', () => {
+      if (item) {
+        if (!this.#isMine(item)) continue;
+        // A repeated one, already merged, may have brought the hurry. The request itself belongs to the client: only the receipt says it.
+        const { urgent, now } = this.shared.receipts.find((r) => r.id === item.id) ?? {};
+        items.push({ ...item, urgent: item.urgent || urgent === true, now: item.now || now === true });
+      } else if (this.primary) this.#attempt('refuse_request', () => {
         // A name outside the pattern does not become a receipt path: it just leaves the queue.
         const id = name.slice(0, -5);
         if (/^\d{13}-[0-9a-f]{8}$/.test(id)) {
@@ -611,14 +616,17 @@ export class Service {
       return;
     }
     const key = repeatKey(item);
-    const same = this.receipts.findLast((r) => r.key === key && ['queued', 'sending', 'sent'].includes(r.state)
+    // Urgent now, and the first one already left as a common notice: it goes on its own, or the urgency would reach nobody.
+    const same = this.receipts.findLast((r) => r.key === key && ['queued', 'sending', 'sent'].includes(r.state) && (!item.urgent || r.urgent || (r.state === 'queued' && r.id !== this.leaving))
       && !r.answered && this.now() - r.created < config.repeatMinutes * 60_000);
     if (same) {
-      this.#receipt(same, same.state, { times: same.times + 1, reason: same.reason, updated: same.updated });
+      // Still in the queue: it takes the hurry of the repeated one, and stops waiting for the quiet hours to end.
+      this.#receipt(same, same.state, { times: same.times + 1, reason: same.reason, updated: same.updated,
+        ...(same.state === 'queued' ? { ...(item.urgent ? { urgent: true } : {}), ...(item.now ? { now: true } : {}) } : {}) });
       this.#finish(item, 'merged', { mergedInto: same.id, created: item.created });
       return;
     }
-    this.#receipt(item, 'queued', { created: item.created });
+    this.#receipt(item, 'queued', { created: item.created, ...(item.urgent ? { urgent: true } : {}) });
   }
 
   /** A guest is only ever answered: why this request is not that, or null. */

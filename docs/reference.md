@@ -214,6 +214,8 @@ Create `config.json` in the data folder with only what you want to change. It ta
 - `dailyLimit`: `null` is no limit, the default. With a number, the courier stops when it gets there and goes on the next day.
 - An answer to a received message (`--reply-to`), and a notice with `--now`, pass the quiet hours: someone is waiting. `--urgent` passes too, and shows `🚨 URGENT` on
   the message: only for a real emergency. The three have a reserve beyond the cap, if there is one, but respect the interval. `"quietHours": null` turns quiet hours off.
+- The same text repeated within `repeatMinutes` is merged with the first one. If the repeated one is urgent, or has `--now`, and the first is still in the
+  queue, that one becomes urgent too, or stops waiting; if the first already went out as a common notice, the urgent one goes out as well.
 - `react`: the 👍 after delivering the message. If a file was missing, it does not react. It also turns 👀 and ✅ on and off: `courier.py mark read <id>` and
   `courier.py mark done <id>` put them on a received message, in place of the 👍. They wait on disk for up to a day while there is no connection.
 - `filterOwnerSecrets: false` turns the secret filter off **only in the owner's conversation**, and never for `speak`. What passes stays in the WhatsApp history of the two

@@ -196,3 +196,26 @@ test('without a connection for long, the text goes without its file, and says so
   await x.run(13);
   assert.deepEqual(x.replies().map((r) => [r.text, /could not download/.test(r.attachments[0].error)]), [['look', true]]);
 });
+
+test('repeated as urgent: the common one in the queue takes the urgency; one that already left does not swallow it', async () => {
+  const x = await whatsapp();
+  const early = x.request('the server is slow');
+  await x.run();
+  assert.equal(x.receipt(early).state, 'sent');
+  x.clock = new Date(2026, 5, 10, 23).getTime();
+  const [common, waited] = [x.request('the server is down'), x.request('the answer')];
+  await x.run(2);
+  assert.deepEqual([x.receipt(common).reason, x.receipt(waited).reason], ['quiet_hours', 'quiet_hours']);
+  const [urgent, hurried] = [x.request('the server is down', { urgent: true }), x.request('the answer', { now: true })];
+  await x.run(3);
+  assert.deepEqual([common, urgent, waited, hurried].map((p) => x.receipt(p).state), ['sent', 'merged', 'sent', 'merged']);
+  assert.equal(x.receipt(urgent).mergedInto, common.id);
+  assert.deepEqual(x.zap.sent.slice(1).map((m) => m.text.includes('*🚨 URGENT*')), [true, false]);
+  x.clock = new Date(2026, 5, 11, 12).getTime();
+  const again = x.request('the disk is full');
+  await x.run();
+  const [now, twice] = [x.request('the disk is full', { urgent: true }), x.request('the disk is full', { urgent: true })];
+  await x.run(2);
+  assert.deepEqual([again, now, twice].map((p) => x.receipt(p).state), ['sent', 'sent', 'merged']);
+  assert.equal(x.receipt(twice).mergedInto, now.id);
+});
