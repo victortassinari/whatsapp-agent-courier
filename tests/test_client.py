@@ -1138,9 +1138,11 @@ class Files(Base):
         return str(p)
 
     def other_format(self, path: str) -> str:
-        """The same path, written the way the other system would write it."""
+        """The same path, written the way the other system would write it. Plain Linux and macOS have no other system: the path goes as it is."""
         if core.in_wsl():
             return core._windows_path(path)
+        if sys.platform != "win32":
+            return path
         return "/mnt/" + path[0].lower() + path[2:].replace("\\", "/")
 
     def test_sends_several_with_paths_from_both_systems(self) -> None:
