@@ -64,6 +64,7 @@ Telegram gives, never the @username or the name, which anyone can copy.
 | | WhatsApp | Telegram |
 | --- | --- | --- |
 | "Sent" means | the server confirmed | the API accepted it. Bots are never told whether a message was delivered or read |
+| no answer to a send | the confirmation may still come later | after about 10 minutes the bot tells the owner that the message may not have arrived; it is not sent again |
 | files sent | up to the limits in `config.json` | the same, and never above 50 MB |
 | text with a file | up to `maxLength` | up to 1024 characters, signature included |
 | files received | up to `receivedMB` | up to 20 MB |
