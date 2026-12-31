@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EngineError, imageSize } from './engine.mjs';
-import { readJson } from './files.mjs';
+import { FIRST_BOT, readJson, readOrFail, writeJson } from './files.mjs';
 import { MENTION } from './rules.mjs';
 
 const API = 'https://api.telegram.org';
@@ -93,9 +93,18 @@ const MEDIA = {
 /** What somebody sent and has no text the courier knows. Anything outside these lists is a service notice, which is nobody's words. */
 const NO_TEXT = ['location', 'venue', 'contact', 'poll', 'dice', 'story', 'paid_media', 'live_photo', 'checklist', 'rich_message', 'game', 'invoice'];
 
-/** Id of a message. In private the chat is the person's own number, which must not reach receipts: `p` is enough, since the bot numbers all of them together. */
-const idIn = (chat, id) => `${String(chat).startsWith('-') ? chat : 'p'}:${id}`;
-const idOf = (msg) => idIn(msg.chat.id, msg.message_id);
+/** In a supergroup the server numbers the messages for everyone. In private and in a basic group, each bot has a count of its own. */
+const isSupergroup = (chat) => Number(chat) < -1_000_000_000_000;
+
+/**
+ * Id of a message. In private the chat is the person's own number, which must not reach receipts: `p` is enough, since the bot numbers all of
+ * them together. `other` is the id of the bot, when it is not the first one of the account: `p<bot>:<id>`, `<chat>b<bot>:<id>`.
+ */
+const idIn = (chat, id, other = null) => {
+  const group = String(chat).startsWith('-');
+  return `${group ? chat : 'p'}${other && !isSupergroup(chat) ? `${group ? 'b' : ''}${other}` : ''}:${id}`;
+};
+const idOf = (msg) => idIn(msg.chat.id, msg.message_id, msg.otherBot);
 const numberOf = (jid) => (/^[1-9]\d*$/.test(jid ?? '') ? jid : null);
 
 /** Text with each mention as `@<user id>`: whoever delivers it swaps the id for the alias. `/ask@this_bot` counts as a mention of the bot. */
@@ -130,7 +139,7 @@ export function translate(msg, bot = null) {
     type: edited ? 'edit' : 'message', ...(edited ? { target: idOf(msg) } : {}),
     writtenAt: (msg.edit_date ?? msg.date) * 1000 || null, tampered: false, replaced: edited,
     text, mentions, mentionsMe: !!bot && mentions.includes(String(bot.id)),
-    quoted: quoted ? { id: idOf({ chat: msg.chat, ...quoted }), text: String(quoted.text ?? quoted.caption ?? '') } : null,
+    quoted: quoted ? { id: idOf({ chat: msg.chat, ...quoted, otherBot: msg.otherBot }), text: String(quoted.text ?? quoted.caption ?? '') } : null,
     // Words that are not the sender's: forwarded, from a channel, or written by another bot in the sender's name.
     forwarded: !!(msg.forward_origin || msg.is_automatic_forward || msg.via_bot),
     // The file of an edited message was already delivered with the original.
@@ -158,6 +167,7 @@ export class Telegram {
     this.state = { status: 'disconnected', reason: 'opening' };
     this.handlers = { receive() {}, confirm() {}, changed() {}, moved() {} };
     this.bot = null;
+    this.other = null; // id of the bot, if it is not the first one of this account
     this.offset = undefined;
     this.notKept = 0; // times in a row that a message could not be saved
     this.cut = new AbortController(); // ends a send when stopping
@@ -240,7 +250,11 @@ export class Telegram {
     let failures = 0;
     while (!signal.aborted) {
       try {
-        this.bot ??= await this.#identify(signal);
+        if (!this.bot) {
+          const bot = await this.#identify(signal);
+          this.other = this.#otherThanFirst(bot.id);
+          this.bot = bot;
+        }
         await this.#poll(signal);
         failures = 0;
         this.#change('connected', 'connected');
@@ -264,6 +278,23 @@ export class Telegram {
     return { id, username, readsGroups: readsGroups === true };
   }
 
+  /**
+   * With another bot in the account the count of messages starts again, and a new one would look like one already delivered, or like the answer to
+   * an old question. The first bot keeps the ids as they always were, so what is already on disk stays valid.
+   */
+  #otherThanFirst(id) {
+    const file = path.join(path.dirname(this.file), FIRST_BOT);
+    const first = readOrFail(file)?.id;
+    if (!first) writeJson(file, { id });
+    return first && first !== id ? String(id) : null;
+  }
+
+  /** Can this bot quote, or react to, the message with this id? Not to one that another bot of the account received or sent. */
+  reaches(id) {
+    const [chat] = id.split(':');
+    return isSupergroup(chat) || (/^(?:p|-\d+b)(\d+)$/.exec(chat)?.[1] ?? null) === this.other;
+  }
+
   /** One question for new messages. The next one, with a higher `offset`, is what tells the server these were kept: they are already on disk. */
   async #poll(signal) {
     const timeout = this.state.status === 'connected' ? this.pollSeconds : 0; // the first one answers right away, and says it is connected
@@ -284,7 +315,8 @@ export class Telegram {
 
   /** Returns false if it must come again. */
   #arrived(update) {
-    const msg = update.message ?? (update.edited_message && { ...update.edited_message, edited: true });
+    const raw = update.message ?? (update.edited_message && { ...update.edited_message, edited: true });
+    const msg = raw && this.other ? { ...raw, otherBot: this.other } : raw; // saved with it: whoever reads it later may be another bot
     // An edit without text is a live location moving, or a poll: nobody said anything new.
     if (!msg?.chat || (msg.edited && msg.text === undefined && msg.caption === undefined)) return;
     const chat = String(msg.chat.id);
@@ -363,13 +395,14 @@ export class Telegram {
 
   async #send(method, jid, params, id, quote, file = null) {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    const { other } = this;
     const all = { chat_id: Number(jid), ...params, ...(quote ? { reply_parameters: { message_id: Number(quote.id.split(':')[1]), allow_sending_without_reply: true } } : {}) };
     // Half an hour at most, counting on a 50 KB per second internet.
     const timeout = file ? Math.min(2 * 60_000 + fs.statSync(file.path).size / 50, 30 * 60_000) : 60_000;
     try {
       this.leaving = this.api.call(method, all, { file, timeout, signal: this.cut.signal });
       const sent = await this.leaving;
-      this.handlers.confirm(id, 'confirmed', idIn(jid, sent.message_id));
+      this.handlers.confirm(id, 'confirmed', idIn(jid, sent.message_id, other));
       return 'confirmed';
     } catch (e) {
       if (!(e instanceof EngineError)) throw new EngineError(`send_${e?.code ?? 'failed'}`);
@@ -385,6 +418,7 @@ export class Telegram {
   /** Reacts to a received message. Another reaction of ours takes the place of the one before. */
   async react({ remoteJid, id }, symbol = '👍') {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    if (!this.reaches(id)) throw new EngineError('other_bot');
     await this.api.call('setMessageReaction', { chat_id: Number(remoteJid), message_id: Number(id.split(':')[1]), reaction: [{ type: 'emoji', emoji: symbol }] }, { timeout: 30_000 });
   }
 

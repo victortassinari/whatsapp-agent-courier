@@ -26,6 +26,7 @@ guest-replies/
 link.json
 linked.json
 bot.json
+first-bot.json
 accounts/
 voice.env
 voice.env.*
