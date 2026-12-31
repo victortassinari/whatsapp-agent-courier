@@ -178,7 +178,7 @@ after an audio does not wait for it. When several audios arrive in a row, two op
 - `batch` (1 to 16, default 1): how many audios one call may receive. The first goes alone, right away, and those that arrive meanwhile go together in
   the next call, so the program loads its model once for all of them. The program must accept several paths and write **one line per audio, in the same
   order, blank when there is no speech**. If the call fails or the number of lines does not match, the courier sends each audio alone.
-  `timeoutSeconds` counts for the whole call.
+  `timeoutSeconds` counts for the whole call, also when the program ends and leaves another one holding its output: the text written until then counts.
 - `parallel` (1 to 4, default 1): how many calls run at the same time. Each one loads its own model: raise it only if they fit in memory or in the
   graphics card, or when the program uses an outside service.
 
