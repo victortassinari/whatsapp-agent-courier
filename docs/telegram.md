@@ -16,7 +16,7 @@ npm run telegram
 4. Answer whether the notices should go through Telegram from now on, and try the test message.
 
 Use a bot only for the courier: two programs reading the same bot take messages from each other. If the courier stays off for more than 24 hours, Telegram
-drops the messages of that time.
+drops the messages of that time. A message the courier could not save, because the disk is full for example, stays with Telegram and comes again.
 
 An agent can do it in steps, without questions. The token goes on standard input, never as an argument:
 

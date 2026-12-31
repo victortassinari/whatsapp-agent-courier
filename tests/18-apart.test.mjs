@@ -265,3 +265,23 @@ test('a transcriber that opened another program and ended does not hold the queu
     deleteDir(dir);
   }
 });
+
+test('Telegram: a message the disk refused is not confirmed to the server, and arrives after a restart, once and in order', async () => {
+  const x = await telegram();
+  // A file in the place of the folder: nothing can be written inside.
+  fs.rmSync(x.c.incoming, { recursive: true });
+  fs.writeFileSync(x.c.incoming, '');
+  x.tg.receive(TG_OWNER, 'first');
+  x.tg.receive(TG_OWNER, 'second');
+  await until(() => x.logs.some((l) => l.startsWith('incoming_not_saved')));
+  await x.run(2);
+  assert.deepEqual([x.tg.updates.length, x.replies().length, x.engine.state.status], [2, 0, 'connected']);
+  await x.stop();
+  fs.rmSync(x.c.incoming);
+  fs.mkdirSync(x.c.incoming);
+  await x.start();
+  await until(() => x.replies().length === 2, () => x.run(1, 1000));
+  await until(() => !x.tg.updates.length);
+  await x.run(2);
+  assert.deepEqual(x.replies().map((r) => r.text), ['first', 'second']);
+});

@@ -860,11 +860,18 @@ export class Service {
     this.#readContacts();
   }
 
-  /** Called by the engine the moment a message arrives: waits for nothing, so the message goes to disk right away. */
+  /**
+   * Called by the engine the moment a message arrives: waits for nothing, so the message goes to disk right away. Returns false if the disk
+   * refused one and the server can give it again: then it is not kept in memory, or it would come twice.
+   */
   #arrived(items) {
-    for (const x of items) this.unsorted.push({ ...x, arrived: this.now() });
+    const here = items.map((x) => ({ ...x, arrived: this.now() }));
+    this.unsorted.push(...here);
     this.#attempt('sort', () => this.#sort());
     this.wake?.();
+    const lost = this.engine.redelivers ? here.filter((x) => x.unsaved) : [];
+    this.unsorted = this.unsorted.filter((x) => !lost.includes(x));
+    return !lost.length;
   }
 
   /**
@@ -874,11 +881,14 @@ export class Service {
   #sort() {
     const kept = [];
     for (const x of this.unsorted) {
-      const conversation = this.#conversationOf(x);
-      if (conversation === null) continue;
       try {
+        const conversation = this.#conversationOf(x);
+        if (conversation === null) continue;
         if (conversation) { this.#saveIncoming(x, conversation); continue; }
-      } catch (e) { this.log('passing_failure', { where: 'save_incoming', code: errorCode(e) }); }
+      } catch (e) {
+        x.unsaved = /^E[A-Z0-9]+$/.test(e?.code ?? ''); // the disk, not the message
+        this.log('passing_failure', { where: 'save_incoming', code: errorCode(e) });
+      }
       kept.push(x);
     }
     this.unsorted = kept.slice(-500);
@@ -935,7 +945,11 @@ export class Service {
       const waiting = listJson(this.c.incoming).find((n) => n.endsWith(`-${target}.json`));
       if (waiting) { this.#done(waiting, target, id); return; }
     }
-    if (guest && !same && !this.guests.admit(conversation, guest, this.engine.publicName(msg))) { this.#guestLeftOut(); return; }
+    // Counted once, even if saving it fails and it comes again.
+    if (guest && !same && this.admitted !== id) {
+      if (!this.guests.admit(conversation, guest, this.engine.publicName(msg))) { this.#guestLeftOut(); return; }
+      this.admitted = id;
+    }
     // The name sets the order: messages from the same millisecond must not get mixed up.
     this.lastOrder = Math.max(arrived, this.lastOrder + 1);
     writeJson(path.join(this.c.incoming, same ?? `${this.lastOrder}-${id}.json`), {

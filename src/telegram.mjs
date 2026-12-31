@@ -149,6 +149,9 @@ export class Telegram {
 
   limits = TELEGRAM_LIMITS;
 
+  /** The server gives a message again until it is told it was kept: one that could not be saved is asked for again, even after a restart. */
+  redelivers = true;
+
   /** @param {{ file: string, log: Function, base?: string, pollSeconds?: number, retry?: number, lastSendWait?: number }} o `file`: where the token is. The last four are for tests. */
   constructor({ file, log, base = API, pollSeconds = POLL_SECONDS, retry = 2000, lastSendWait = LAST_SEND_WAIT }) {
     Object.assign(this, { file, log, base, pollSeconds, retry, lastSendWait });
@@ -156,6 +159,7 @@ export class Telegram {
     this.handlers = { receive() {}, confirm() {}, changed() {}, moved() {} };
     this.bot = null;
     this.offset = undefined;
+    this.notKept = 0; // times in a row that a message could not be saved
     this.cut = new AbortController(); // ends a send when stopping
     this.leaving = null; // the send in progress
   }
@@ -265,11 +269,20 @@ export class Telegram {
     const timeout = this.state.status === 'connected' ? this.pollSeconds : 0; // the first one answers right away, and says it is connected
     const updates = await this.api.call('getUpdates', { offset: this.offset, timeout, allowed_updates: ['message', 'edited_message'] }, { timeout: (timeout + 20) * 1000, signal });
     for (const u of updates) {
-      try { this.#arrived(u); } catch (e) { this.log('passing_failure', { where: 'incoming', code: e?.code ?? e?.name ?? 'unknown' }); }
+      let kept = true;
+      try { kept = this.#arrived(u) !== false; } catch (e) { this.log('passing_failure', { where: 'incoming', code: e?.code ?? e?.name ?? 'unknown' }); }
+      if (!kept) {
+        // The disk is full, or refused: neither this one nor the next ones are confirmed, so the server keeps them, in order.
+        if (this.notKept++ % 20 === 0) this.log('incoming_not_saved');
+        await pause(this.retry, signal);
+        return;
+      }
+      this.notKept = 0;
       this.offset = u.update_id + 1;
     }
   }
 
+  /** Returns false if it must come again. */
   #arrived(update) {
     const msg = update.message ?? (update.edited_message && { ...update.edited_message, edited: true });
     // An edit without text is a live location moving, or a poll: nobody said anything new.
@@ -280,7 +293,7 @@ export class Telegram {
     // A message in the name of a chat (anonymous admin, channel) brings a made-up sender: there is no telling who wrote it.
     const author = msg.sender_chat || !msg.from || msg.from.is_bot ? null : String(msg.from.id);
     if (!group && author !== chat) return;
-    this.handlers.receive([{ key: { remoteJid: chat, ...(group ? { participant: author } : {}), id: `${idOf(msg)}${msg.edited ? `:${msg.edit_date}` : ''}` }, msg }]);
+    return this.handlers.receive([{ key: { remoteJid: chat, ...(group ? { participant: author } : {}), id: `${idOf(msg)}${msg.edited ? `:${msg.edit_date}` : ''}` }, msg }]);
   }
 
   /** Called on each cycle: with another token in the file, starts over with it. */
