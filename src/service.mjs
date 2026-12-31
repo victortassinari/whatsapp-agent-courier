@@ -44,6 +44,8 @@ const SUSPENDED = 2 * 60_000;
 const OFFLINE_TIMEOUT = 10 * 60_000;
 /** The client writes the files of one request in a row. If some do not show up in this time (it crashed halfway), the others go without them. */
 const BATCH_WAIT = 10_000;
+/** Attempts in a row in which the disk refused what arrived, before saying it on the computer. */
+const DISK_FAILURES = 5;
 /** Asked to stop in the middle of a send: how long it has to finish before the connection closes. `--stop` waits 90 seconds in all. */
 const LAST_SEND_WAIT = 30_000;
 
@@ -83,6 +85,7 @@ export class Service {
     Object.assign(this, { c, engine, log, notify, say, now, onCode, pairRequested: pair, targetRequested: saveTarget, account, save, onStop, patience });
     this.started = now();
     this.lastCycle = now();
+    this.diskFailures = 0; // attempts in a row in which the disk refused what arrived
     this.awake = 0; // when the computer came back from being suspended
     this.everConnected = before.everConnected === true;
     // A drop that crosses a restart keeps the time it started.
@@ -121,7 +124,7 @@ export class Service {
     this.primary = account === MAIN_ACCOUNT; // whose is a notice without a target
     this.names = []; // targets that also mean the owner, on this account
     this.elsewhere = []; // targets of the other accounts
-    this.guests = new Guests({ file: c.guests, account, now });
+    this.guests = new Guests({ file: c.guests, account, now, log });
     this.pausedUntil = 0; // the server asked for a pause
     this.badList = null; // why the current file does not serve
     this.unreadable = new Map(); // since when each queue request does not open
@@ -607,7 +610,8 @@ export class Service {
       this.#deleteCopy(item.id);
       return;
     }
-    if (this.now() - item.created > config.expireHours * 3_600_000) {
+    // One that already left may have arrived: #sendNext is who ends it, as unconfirmed.
+    if (receipt?.state !== 'sending' && this.now() - item.created > config.expireHours * 3_600_000) {
       this.#finish(item, 'expired', { reason: 'expired' });
       return;
     }
@@ -920,18 +924,27 @@ export class Service {
    */
   #sort() {
     const kept = [];
+    let saved = false;
+    let refused = false;
     for (const x of this.unsorted) {
       try {
         const conversation = this.#conversationOf(x);
         if (conversation === null) continue;
-        if (conversation) { this.#saveIncoming(x, conversation); continue; }
+        if (conversation) { this.#saveIncoming(x, conversation); saved = true; continue; }
       } catch (e) {
         x.unsaved = /^E[A-Z0-9]+$/.test(e?.code ?? ''); // the disk, not the message
+        refused ||= x.unsaved;
         this.log('passing_failure', { where: 'save_incoming', code: errorCode(e) });
       }
       kept.push(x);
     }
     this.unsorted = kept.slice(-500);
+    if (!refused) { if (saved) this.diskFailures = 0; return; }
+    // Nothing that arrives reaches the agents, and the phone shows it as delivered. Said once, until it works again.
+    if (++this.diskFailures !== DISK_FAILURES) return;
+    const { diskTitle, diskBody } = this.#L().service;
+    this.say(diskBody);
+    this.#attemptAsync('notify', () => this.notify(diskTitle, diskBody));
   }
 
   /** Conversation alias; null if it belongs to none; undefined if it is not known yet. */
@@ -1003,7 +1016,7 @@ export class Service {
   #guestLeftOut() {
     this.log('guest_left_out');
     if (!this.guests.firstRefusalToday()) return;
-    this.#tellOwner(this.#L().service.guestLimit(this.account), { project: 'guests' });
+    this.#attempt('tell_guest_limit', () => this.#tellOwner(this.#L().service.guestLimit(this.account), { project: 'guests' }));
   }
 
   /**
