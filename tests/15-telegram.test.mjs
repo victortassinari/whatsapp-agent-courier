@@ -7,7 +7,7 @@ import { readList, saveAccount } from '../src/contacts.mjs';
 import { accountPaths, paths, readJson, writeJson } from '../src/files.mjs';
 import { findSecret } from '../src/secrets.mjs';
 import { Service } from '../src/service.mjs';
-import { Telegram, translate } from '../src/telegram.mjs';
+import { Telegram, keyboardOf, translate } from '../src/telegram.mjs';
 import { DEFAULT_ACCOUNT, stepCheck, stepLink, stepToken, talk } from '../src/telegramsetup.mjs';
 import { numberDigest } from '../src/contacts.mjs';
 import { BOT, FakeTelegram, TOKEN } from './fake-telegram.mjs';
@@ -292,6 +292,145 @@ test('translation: service notices, edits and mentions of the bot', () => {
   assert.equal(translate({ ...base, text: '@courier_test_bot_2', entities: [{ type: 'mention', offset: 0, length: 19 }] }, BOT).mentionsMe, false);
   const e = translate({ ...base, text: 'new', edit_date: 20, edited: true }, BOT);
   assert.deepEqual([e.type, e.target], ['edit', 'p:1']);
+});
+
+const BUTTONS = [{ label: 'Go ahead', reply: 'yes' }, { label: 'Stop', reply: 'no' }];
+/** A notice with buttons that went out, and what a press on them needs. */
+const withButtons = async (x, more = {}) => {
+  const p = x.request('Publish now? yes or no', { buttons: BUTTONS, ...more });
+  await x.run(2);
+  const messageId = Number(x.receipt(p).messageId.split(':').at(-1));
+  return { p, message: { message_id: messageId, text: x.tg.sent.at(-1).params.text } };
+};
+/** Someone presses; returns what reached the agents. */
+const press = async (x, ...how) => {
+  const before = replies(x.root).length;
+  const query = x.tg.press(...how);
+  await x.until(() => !x.tg.updates.length);
+  await x.run(3, 1000);
+  return { query, got: replies(x.root).slice(before) };
+};
+const callsTo = (x, method) => x.tg.calls.filter((c) => c.method === method).map((c) => c.params);
+
+test('buttons: the keyboard goes with the message, and the rows follow the length of the labels', async () => {
+  const x = await build();
+  await x.connect();
+  await withButtons(x);
+  assert.deepEqual(x.tg.sent.at(-1).params.reply_markup, { inline_keyboard: [[{ text: 'Go ahead', callback_data: 'yes' }, { text: 'Stop', callback_data: 'no' }]] });
+  x.request('without');
+  await x.run();
+  assert.equal(x.tg.sent.at(-1).params.reply_markup, undefined);
+  const rows = (...labels) => keyboardOf(labels.map((label) => ({ label, reply: 'x' }))).inline_keyboard.map((r) => r.length);
+  assert.deepEqual([rows('a', 'b', 'c', 'd', 'e'), rows('a', 'b', 'c', 'd'), rows('eleven char', 'b', 'c'), rows('nineteen characters', 'b')], [[3, 2], [2, 2], [2, 1], [1, 1]]);
+});
+
+test('buttons: the owner presses, and it arrives as if typed, once; then the buttons leave', async () => {
+  const x = await build();
+  await x.connect();
+  const { p, message } = await withButtons(x);
+  x.request('another question', { type: 'question', agent: 'Codex' });
+  await x.run(2);
+  const { query, got } = await press(x, OWNER, 'yes', message);
+  assert.equal(got.length, 1);
+  assert.deepEqual([got[0].text, got[0].authority, got[0].from, got[0].inReplyTo, got[0].to], ['yes', 'owner', 'owner', p.id, { agent: 'Claude Code', project: 'demo' }]);
+  // The server does not say when the press was, and the date of the message is another thing.
+  assert.deepEqual([got[0].written, got[0].forwarded, got[0].edited], [undefined, undefined, undefined]);
+  await x.until(() => callsTo(x, 'editMessageReplyMarkup').length);
+  assert.deepEqual(callsTo(x, 'answerCallbackQuery'), [{ callback_query_id: query.id }]);
+  assert.deepEqual(callsTo(x, 'editMessageReplyMarkup'), [{ chat_id: OWNER, message_id: message.message_id, reply_markup: { inline_keyboard: [] } }]);
+  // The same one again, as after a restart before the server knew it was kept.
+  x.tg.push({ callback_query: query });
+  await x.until(() => !x.tg.updates.length);
+  await x.run(3, 1000);
+  assert.equal(replies(x.root).filter((r) => r.text === 'yes').length, 1);
+  // Another press is another message.
+  assert.equal((await press(x, OWNER, 'no', message)).got.length, 1);
+});
+
+test('buttons: answering a press quotes the message with the buttons, and the marks go on it and give up', async () => {
+  const x = await build();
+  await x.connect();
+  const { message } = await withButtons(x);
+  const { got: [heard] } = await press(x, OWNER, 'yes', message);
+  await x.until(() => callsTo(x, 'setMessageReaction').some((c) => c.message_id === message.message_id));
+  const p = x.request('publishing', { replyTo: heard.id, account: 'telegram' });
+  await x.run();
+  assert.deepEqual([x.tg.sent.at(-1).params.reply_parameters.message_id, x.receipt(p).quoted], [message.message_id, true]);
+  const mark = path.join(x.c.reactions, `${heard.id}.json`);
+  x.tg.failures.push(...Array.from({ length: 9 }, () => ({ method: 'setMessageReaction', status: 400, description: 'Bad Request: message can not be reacted to' })));
+  writeJson(mark, { state: 'done', created: x.clock });
+  for (let i = 0; i < 12; i++) { await x.run(1, 150_000); await x.s.reacting; }
+  assert.ok(!fs.existsSync(mark));
+  assert.equal(x.tg.failures.length, 4, 'five attempts, no more');
+});
+
+test('buttons: a press gets only what a typed message would: participant, unknown person, stranger, another chat', async () => {
+  const x = await build({ contacts: { accounts: { telegram: { type: 'telegram', owner_id: OWNER } }, conversations: { team: { account: 'telegram', type: 'group', id: String(GROUP), project: 'shop',
+    participants: [{ alias: 'owner', user_id: OWNER, role: 'owner' }, { alias: 'ana', user_id: ANA, permission: 'execute' }] } } } });
+  await x.connect();
+  const { p, message } = await withButtons(x, { to: 'team' });
+  const at = { chat: GROUP };
+  const unknown = await press(x, STRANGER, 'yes', message, at);
+  assert.deepEqual([unknown.got[0].authority, unknown.got[0].from, unknown.got[0].inReplyTo], [null, 'unknown', null]);
+  const ana = await press(x, ANA, 'yes', message, at);
+  assert.deepEqual([ana.got[0].authority, ana.got[0].from, ana.got[0].conversation, ana.got[0].inReplyTo], ['execute', 'ana', 'team', p.id]);
+  const bot = await press(x, ANA, 'yes', message, { ...at, user: { is_bot: true } });
+  assert.equal(bot.got[0]?.authority ?? null, null);
+  assert.equal(callsTo(x, 'editMessageReplyMarkup').length, 0, 'only the owner ends the choice');
+  const owner = await press(x, OWNER, 'yes', message, at);
+  assert.deepEqual([owner.got[0].authority, owner.got[0].conversation], ['owner', 'team']);
+  await x.until(() => callsTo(x, 'editMessageReplyMarkup').length === 1);
+  // A stranger in private, in a group nobody registered, and in the private chat of the owner, which the server would never say.
+  assert.equal((await press(x, STRANGER, 'yes', message)).got.length, 0);
+  assert.equal((await press(x, OWNER, 'yes', message, { chat: -1000000077 })).got.length, 0);
+  assert.equal((await press(x, STRANGER, 'yes', message, { chat: OWNER })).got.length, 0);
+  assert.equal(callsTo(x, 'answerCallbackQuery').length, 7, 'no button is left spinning');
+});
+
+test('buttons: a message the bot can no longer open is known by its number, and what is malformed is dropped without holding the rest', async () => {
+  const x = await build();
+  await x.connect();
+  const { p, message } = await withButtons(x);
+  const old = { message_id: message.message_id, date: 0, from: undefined, text: undefined };
+  assert.equal((await press(x, OWNER, 'yes', old)).got[0].inReplyTo, p.id);
+  const before = replies(x.root).length;
+  for (const bad of [{}, { id: '1' }, { id: '1', from: { id: OWNER }, data: 'yes' }, { id: '1', from: { id: OWNER }, data: 'yes', message: { message_id: 1 } }, { id: '1', from: { id: OWNER }, message: { message_id: 1, chat: { id: OWNER } } }, null]) x.tg.push({ callback_query: bad });
+  x.tg.press(OWNER, 'yes', null, { inline_message_id: 'abc' });
+  x.tg.press(OWNER, 'yes', { from: { id: 1000000008, is_bot: true } });
+  x.tg.press(OWNER, 'yes', { message_id: 'x' });
+  x.tg.press(OWNER, 'y'.repeat(65));
+  x.tg.press(OWNER, 7);
+  x.tg.press(OWNER, ' ');
+  const { got } = await x.hear(OWNER, 'still here');
+  assert.deepEqual([got.length, got[0].text, replies(x.root).length], [1, 'still here', before + 1]);
+});
+
+test('buttons: a press never links anyone, and the server that refuses the end of it stops nothing', async () => {
+  const x = await build();
+  await x.connect();
+  const { message } = await withButtons(x);
+  writeJson(x.c.link, { kind: 'person', alias: 'bia', project: 'shop', permission: 'read', code: 'abcdefgh2345', until: x.clock + 600_000 });
+  assert.equal((await press(x, STRANGER, 'abcdefgh2345', message)).got.length, 0);
+  assert.equal(readJson(x.c.linked, null), null);
+  for (const method of ['answerCallbackQuery', 'editMessageReplyMarkup']) x.tg.failures.push({ method, status: 400, description: `query is too old ${TOKEN}` });
+  assert.equal((await press(x, OWNER, 'yes', message)).got[0].authority, 'owner');
+  await x.until(() => x.logs.some((l) => l.startsWith('buttons_not_removed')) && x.logs.some((l) => l.startsWith('press_not_answered')));
+  for (const l of x.logs) assert.ok(!/too old|A{35}/.test(l), l);
+});
+
+test('buttons: what the queue brings is checked again', async () => {
+  const x = await build();
+  await x.connect();
+  const one = (label, reply) => [{ label, reply }];
+  const state = async (buttons, more) => { const p = x.request(`text ${Math.random()}`, { buttons, ...more }); await x.run(); return [x.receipt(p).state, x.receipt(p).reason]; };
+  for (const bad of ['x', {}, [null], [{}], one('', 'x'), one('a', ' '), one('a'.repeat(41), 'x'), one('a', 'é'.repeat(33)), one('a\nb', 'x'), one('a', 1), one('a', '\ud800'), Array(9).fill(BUTTONS[0])]) {
+    assert.deepEqual(await state(bad), ['refused', 'invalid_buttons'], JSON.stringify(bad));
+  }
+  assert.deepEqual(await state(BUTTONS, { type: 'question' }), ['refused', 'invalid_buttons']);
+  assert.match((await state(one('a', `password: ${'abacate'}`)))[1], /^secret/);
+  assert.match((await state(one(`password: ${'abacate'}`, 'a')))[1], /^secret/);
+  assert.equal(x.tg.sent.length, 0);
+  assert.deepEqual(await state(one('😀'.repeat(40), 'é'.repeat(32))), ['sent', null]);
 });
 
 test('setup: the token is checked, kept private and never shown', async () => {

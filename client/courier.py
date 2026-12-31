@@ -2,6 +2,7 @@
 """Command line for WhatsApp and Telegram notices, with the same commands as MCP.
 
   python courier.py notify "finished the migration" [--now | --urgent] [--plain]   (--plain: text only, no signature, to copy)
+  python courier.py notify "publish now?" --button "Yes=yes" --button "Not now=no"   (buttons on Telegram; a press arrives as if typed)
   python courier.py ask "can I go with option B?" [--timeout 600]
   python courier.py send photo.png report.pdf [--caption "new screen"] [--as-document] [--urgent]
   python courier.py speak "finished the migration" [--to team] [--urgent]   (voice message; --mention ana, in a group)
@@ -34,7 +35,7 @@ EXIT_CODES = """exit codes:
        Also a command or option that does not exist
   3    accepted, but still in the queue or not confirmed: do not repeat it (notify, send, speak)
   4    it will never work the way it was asked, so do not repeat it: it looks like a secret, the target does not exist, the text is empty
-       or too long, the file cannot be sent, or the message to answer is no longer kept
+       or too long, a button is not valid, the file cannot be sent, or the message to answer is no longer kept
   130  interrupted with Ctrl+C
 """
 
@@ -57,6 +58,9 @@ def main() -> int:
     how.add_argument("--urgent", action="store_true", help="for a real emergency: marks the message as urgent, with an alert, and breaks through quiet hours")
     how.add_argument("--now", action="store_true", help="someone is waiting for this: breaks through quiet hours, without being called urgent. An answer (--reply-to) already does")
     a.add_argument("--plain", action="store_true", help="text only, no agent, project or tag, to copy and paste; owner only")
+    a.add_argument("--button", action="append", metavar="LABEL=REPLY",
+                   help="a button under the message, on Telegram; pressed, REPLY arrives as if the person had typed it, quoting this message. Repeat it for up to 8. "
+                        "WhatsApp has none, so the text must be enough by itself")
     p = sub.add_parser("ask", help="sends a question and waits for the reply")
     p.add_argument("text")
     p.add_argument("--timeout", type=float, default=300, help="seconds to wait (default: 300)")
@@ -100,7 +104,7 @@ def main() -> int:
     try:
         client = Client(args.agent or agent_name(), args.project or project_name())
         if args.command == "notify":
-            r = client.notify(args.text, args.urgent, to=args.to, plain=args.plain, reply_to=args.reply_to, now=args.now)
+            r = client.notify(args.text, args.urgent, to=args.to, plain=args.plain, reply_to=args.reply_to, now=args.now, buttons=args.button)
             print(r["message"])
             return outcome(r)
         if args.command == "ask":
