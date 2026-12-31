@@ -166,9 +166,13 @@ test('parallel: up to the limit at once, and an audio that ends first waits for 
   const previous = replies().length;
   for (const v of ['hold p1', 'p2', 'hold p3', 'p4']) voice(v);
   await run();
-  await until(() => noted('order') === 'sses');
+  // Which of two programs begins first is up to the computer: what matters is three that began, one that ended, and never three open.
+  const began = () => [...noted('order')].sort().join('');
+  await until(() => began() === 'esss');
   await run(2);
-  assert.equal(noted('order'), 'sses', 'never a third at once');
+  assert.equal(began(), 'esss');
+  let open = 0;
+  for (const x of noted('order')) assert.ok((open += x === 's' ? 1 : -1) <= 2, 'never a third at once');
   assert.equal(replies().length, previous, 'the second is ready and waits for the first');
   free('p1');
   await until(() => replies().length === previous + 2);
