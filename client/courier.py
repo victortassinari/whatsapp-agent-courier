@@ -15,7 +15,7 @@
 notify, ask, send and speak take --to <alias> and --reply-to <id of a received message>, which quotes it and goes where it came from.
   python courier.py clean-received --days 30     (deletes received files; nothing is deleted by itself)
 
-Exit 0: done. 1: not sent or no reply. 2: refused or courier unavailable.
+Exit codes: see EXIT_CODES below, which `--help` shows.
 """
 from __future__ import annotations
 
@@ -23,7 +23,19 @@ import argparse
 import json
 import sys
 
-from core import LABEL, NOT_SURE, Client, CourierError, agent_name, project_name, parent_watch
+from core import LABEL, NOT_SURE, Client, CourierError, FinalError, agent_name, project_name, parent_watch
+
+#: Other programs decide by these numbers what to do with their queue. Same table as in docs/reference.md.
+EXIT_CODES = """exit codes:
+  0    done: sent, answered (ask), or received (listen)
+  1    not sent: refused or dropped by the courier (notify, send, speak); no reply in time, or not sent (ask); the timeout passed (listen)
+  2    it failed now and may work later: the courier is not available, someone is already listening, or the disk failed.
+       Also a command or option that does not exist
+  3    accepted, but still in the queue or not confirmed: do not repeat it (notify, send, speak)
+  4    it will never work the way it was asked, so do not repeat it: it looks like a secret, the target does not exist, the text is empty
+       or too long, the file cannot be sent, or the message to answer is no longer kept
+  130  interrupted with Ctrl+C
+"""
 
 
 def outcome(r: dict) -> int:
@@ -34,7 +46,7 @@ def outcome(r: dict) -> int:
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(description="WhatsApp notices")
+    ap = argparse.ArgumentParser(description="WhatsApp notices", epilog=EXIT_CODES, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--agent", help="name that appears in the message (default: COURIER_AGENT or Terminal)")
     ap.add_argument("--project", help="project that appears in the message (default: repository folder)")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -132,6 +144,9 @@ def main() -> int:
             return 0
         print(json.dumps(client.status(), ensure_ascii=False, indent=2))
         return 0
+    except FinalError as e:
+        print(e, file=sys.stderr)
+        return 4
     except CourierError as e:
         print(e, file=sys.stderr)
         return 2

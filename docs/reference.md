@@ -24,9 +24,6 @@ What does not say who it is for, or fits more than one, lands in the **inbox**: 
 
 When sending started and could not be confirmed, the agent says that **nobody knows if it went out**: look at the phone before asking for a repeat.
 
-`notify`, `send` and `speak` exit with 0 when it was sent, 3 when it was accepted but is still in the queue or not confirmed (do not repeat it), 1 when it
-was refused and 2 when the courier is not available.
-
 Each received message is one JSON line:
 
 | Field | What it is |
@@ -72,7 +69,22 @@ If it restarts, it continues where it stopped. Only a drop at the moment of deli
 
 - **One listener per name.** Two sessions of the same agent in the same project: give one of them another name (`--agent "Claude reviewer"`).
 - The listener exits when the agent that opened it closes. Do not use `&` or `nohup`.
-- Exit 0: received. 1: the timeout passed. 2: there is already another listener, or the courier is not available.
+- Exit 0: received. 1: the timeout passed. 2: there is already another listener, or the courier is not available. All of them: [exit codes](#exit-codes).
+
+## Exit codes
+
+The same for every command of `client/courier.py`; `--help` shows them too.
+
+| Code | What it means | Try again? |
+| --- | --- | --- |
+| 0 | done: sent, answered (`ask`), or received (`listen`) | no |
+| 1 | not sent: refused or dropped by the courier (`notify`, `send`, `speak`); no reply in time, or not sent (`ask`); the timeout passed (`listen`) | `listen`, yes; for the others, read the answer |
+| 2 | it failed now: the courier is not available, someone is already listening, or the disk failed. Also a command or option that does not exist | later |
+| 3 | accepted, but still in the queue or not confirmed (`notify`, `send`, `speak`) | no: the courier goes on by itself |
+| 4 | it will never work the way it was asked: it looks like a secret, the target does not exist, the text is empty or too long, the file cannot be sent, or the message to answer is no longer kept | no: change the request |
+| 130 | interrupted with Ctrl+C | |
+
+Before code 4 existed, those cases gave 2. A target that is not found gives 2, and not 4, while the courier is starting or cannot read `contacts.json`.
 
 ## For other programs
 

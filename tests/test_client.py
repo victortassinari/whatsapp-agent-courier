@@ -1278,6 +1278,58 @@ class CommandLine(Base):
                               ({"state": "failed", "reason": next(iter(core.UNSURE))}, 3), ({"state": "failed", "reason": "x"}, 1)):
             self.assertEqual(courier.outcome({"sent": receipt.get("state") == "sent", "accepted": core.Client._accepted(receipt)}), code, receipt)
 
+    def test_code_4_only_for_what_will_never_work(self) -> None:
+        missing = "1750000000003-0123456789abcdef"
+        self.assertEqual(self.run_cli("notify", "").returncode, 4)
+        c = self.courier()
+        (self.folder / "replies").mkdir(exist_ok=True)
+        c.conversations = [{"alias": "team", "type": "group", "project": "demo", "participants": ["ana"]}]
+        time.sleep(0.4)
+        photo = self.folder.with_name(self.folder.name + "-nothing.png")
+        for args, phrase in (
+            (("notify", "a password: " + "abacate"), "REFUSED"), (("notify", "hi", "--to", "nobody"), "Unknown target"), (("notify", "x" * 1501), "1501 characters"),
+            (("ask", " "), "Empty text"), (("notify", "hi", "--to", "team", "--plain"), "REFUSED"), (("notify", "hi", "--reply-to", missing), "no longer kept"),
+            (("notify", "hi", "--reply-to", "x"), "reply_to"), (("notify", "hi", "--to", "guest-0123456789ab"), "only be answered"),
+            (("send", str(photo)), "does not exist"), (("speak", "\U0001f600"), "nothing to say"), (("mark", "read", "x"), "Nothing was marked"),
+        ):
+            r = self.run_cli(*args)
+            self.assertEqual(r.returncode, 4, (args[0], phrase, r.stderr))
+            self.assertIn(phrase, r.stderr)
+        self.assertEqual(c.requests, [])
+        # These may change without anybody changing the request.
+        self.assertEqual(self.run_cli("listen", "--account", "nobody", "--once").returncode, 2)
+        self.assertEqual(self.run_cli("notify", "hi", "--no-such-option").returncode, 2)
+        damaged = self.folder / "replies" / f"{missing}.json"
+        damaged.write_text("{", encoding="utf-8")
+        self.assertEqual(self.run_cli("notify", "hi", "--reply-to", missing).returncode, 2)
+
+    def test_unknown_target_is_only_final_with_a_list_to_trust(self) -> None:
+        cli = core.Client("Codex", "demo", folder=self.folder)
+        now = int(cli.now() * 1000)
+        good = {"heartbeat": now, "started": now - 3_600_000, "contacts": "ok", "conversations": []}
+        for change, kind in (({}, core.FinalError), ({"started": now}, core.CourierError), ({"contacts": "no_list"}, core.CourierError),
+                             ({"contacts": "using_previous_list"}, core.CourierError), ({"heartbeat": 0}, core.CourierError)):
+            core.write_json(self.folder / "state.json", {**good, **change})
+            with self.assertRaisesRegex(core.CourierError, "Unknown target") as e:
+                cli._check_recipient("nobody")
+            self.assertIs(type(e.exception), kind, change)
+
+    def test_a_file_that_is_busy_may_be_tried_again(self) -> None:
+        self.courier()
+        file = str(ROOT / "package.json")
+        for reason, passing, kind in (("could not copy it (PermissionError)", True, core.CourierError), ("the content seems to have a secret", False, core.FinalError)):
+            with mock.patch.object(attachments, "copy", side_effect=attachments.Refused(reason, passing)), self.assertRaisesRegex(core.CourierError, "REFUSED") as e:
+                core.Client("Codex", "demo", folder=self.folder).send_files([file])
+            self.assertIs(type(e.exception), kind)
+
+    def test_exit_codes_are_the_same_in_help_and_in_the_reference(self) -> None:
+        import re
+
+        shown = re.findall(r"^  (\d+) ", self.run_cli("--help").stdout, re.MULTILINE)
+        section = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8").split("\n## Exit codes")[1].split("\n#")[0]
+        self.assertEqual(shown, ["0", "1", "2", "3", "4", "130"])
+        self.assertEqual(re.findall(r"^\| (\d+) \|", section, re.MULTILINE), shown)
+
     def test_same_commands(self) -> None:
         self.assertEqual(self.run_cli("notify", "hi").returncode, 2)
         c = self.courier()
