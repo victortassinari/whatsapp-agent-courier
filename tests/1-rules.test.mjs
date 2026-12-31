@@ -220,7 +220,7 @@ test('received name: nothing a shell understands, with the extension kept and no
     ['$(calc).pdf', '_(calc).pdf'], ['a`id`.txt', 'a_id_.txt'], ["it's; rm -rf ~ & x.png", 'it_s_ rm -rf _ _ x.png'], ['%PATH%!x!^.zip', '_PATH__x__.zip'],
     // Curly quotes close a string in PowerShell.
     ['a\u2019; b \u201cc\u201d.docx', 'a__ b _c_.docx'], ['#{x}[1]=~.csv', '__x__1___.csv'], ['x.p$f', 'x.p_f'],
-    ['Relat\u00f3rio (1), v2_final+a@b.pdf', 'Relat\u00f3rio (1), v2_final+a@b.pdf'], ['con.txt', '_con.txt'], ['$$$', '___'],
+    ['Relat\u00f3rio (1), v2_final+@.pdf', 'Relat\u00f3rio (1), v2_final+@.pdf'], ['con.txt', '_con.txt'], ['$$$', '___'],
   ]) assert.equal(kept(raw), clean);
   assert.equal(kept('a$.txt'), kept('a&.txt'));
   assert.equal(fs.readdirSync(path.join(op.received, op.day)).filter((n) => !n.includes(':')).length, 12, 'the same clean name, in two files');
