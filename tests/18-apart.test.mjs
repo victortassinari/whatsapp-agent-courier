@@ -1,0 +1,173 @@
+/** Sending and receiving go apart, and what the service does when the network or the disk fails halfway. Fake WhatsApp and fake Bot API, no network. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, test } from 'node:test';
+import { numberDigest } from '../src/contacts.mjs';
+import { accountPaths, listJson, paths, readJson, writeJson } from '../src/files.mjs';
+import { Service } from '../src/service.mjs';
+import { Telegram } from '../src/telegram.mjs';
+import { BOT, FakeTelegram, TOKEN } from './fake-telegram.mjs';
+import { OWNER, breathe, buildCourier, deleteDir, newDir, receipt, replies, request, requestFile } from './helpers.mjs';
+
+const TG_OWNER = 1000000002;
+const open = [];
+afterEach(async () => { for (const x of open.splice(0)) await x.end(); });
+
+/** A gate: `wait` stays closed until `release`. `reached` counts who got to it. */
+function gate() {
+  const g = { reached: 0 };
+  const opened = new Promise((r) => { g.release = r; });
+  g.wait = () => { g.reached++; return opened; };
+  return g;
+}
+const until = async (see, step = async () => {}) => {
+  for (let i = 0; i < 400; i++) { const r = see(); if (r) return r; await step(); await new Promise((n) => { setTimeout(n, 5); }); }
+  throw new Error('it did not happen');
+};
+const person = (number) => ({ type: 'person', number: `+${number}`, project: 'demo', permission: 'execute' });
+
+/** WhatsApp, where the cycle waits almost nothing for a long send or download. */
+async function whatsapp(options) {
+  const x = await buildCourier({ patience: 200, ...options });
+  open.push(x);
+  x.texts = () => x.replies().map((r) => r.text);
+  /** Documents only leave when the gate opens. */
+  x.holdSend = () => {
+    const g = gate();
+    const { sendMessage } = x.engine.socket;
+    x.engine.socket.sendMessage = async (jid, c, o) => { if (c.document) await g.wait(); return sendMessage(jid, c, o); };
+    return g;
+  };
+  /** A file only downloads when the gate opens. */
+  x.holdDownload = () => {
+    const g = gate();
+    const { downloadMedia } = x.zap.package;
+    x.zap.package.downloadMedia = async (...a) => { await g.wait(); return downloadMedia(...a); };
+    return g;
+  };
+  return x;
+}
+
+/** The Telegram account alone. `x.start()` opens it, again over the same files if it was stopped. */
+async function telegram() {
+  const dir = newDir();
+  const root = paths(dir);
+  const x = { dir, root, c: accountPaths(root, 'telegram'), clock: new Date().setHours(12, 0, 0, 0), logs: [], tg: await new FakeTelegram().listen() };
+  writeJson(root.contacts, { accounts: { telegram: { type: 'telegram', owner_id: TG_OWNER } } });
+  writeJson(x.c.bot, { token: TOKEN, username: BOT.username });
+  writeJson(x.c.pairing, { salt: 's', target: numberDigest('s', String(TG_OWNER)), created: 1 });
+  const log = (e, f = {}) => x.logs.push(`${e} ${JSON.stringify(f)}`);
+  x.run = async (times = 1, jump = 30_000) => { for (let i = 0; i < times; i++) { x.clock += jump; await x.s.cycle(); await breathe(); } };
+  x.start = async () => {
+    x.engine = new Telegram({ file: x.c.bot, log, base: x.tg.base, pollSeconds: 5, retry: 20, lastSendWait: 20 });
+    x.s = new Service({ c: x.c, engine: x.engine, account: 'telegram', log, now: () => x.clock, say() {}, notify: async () => true, patience: 200 });
+    await until(() => x.engine.state.status === 'connected', () => x.run(1, 1000));
+    await x.run();
+  };
+  x.stop = async () => { x.s.stopping = true; x.s.abort.abort(); await x.engine.stop(); await x.s.sending; await x.s.delivering; };
+  x.end = async () => { await x.stop(); x.tg.close(); deleteDir(dir); };
+  x.request = (text, more = {}) => request(root, text, { created: x.clock, ...more });
+  x.receipt = (p) => receipt(root, p);
+  x.replies = () => replies(root);
+  await x.start();
+  open.push(x);
+  return x;
+}
+
+test('a long send does not hold what arrives, nor takes a second one with it', async () => {
+  const x = await whatsapp();
+  const g = x.holdSend();
+  const big = requestFile(x.c, 'big.pdf', 'content', { created: x.clock });
+  const next = x.request('after the file');
+  await x.run();
+  await until(() => g.reached === 1);
+  x.zap.receive(OWNER, 'stop everything');
+  await x.run(3);
+  assert.deepEqual([x.texts(), x.receipt(big).state, x.receipt(next).state, x.zap.sent.length], [['stop everything'], 'sending', 'queued', 0]);
+  // It may even expire meanwhile: who sends it is who says how it ended.
+  await x.run(1, 25 * 3_600_000);
+  assert.equal(x.receipt(big).state, 'sending');
+  g.release();
+  await until(() => x.receipt(big).state === 'sent');
+  await x.run(3);
+  assert.deepEqual([g.reached, x.zap.sent.length], [1, 1], 'once');
+});
+
+test('a download holds only its own conversation, in order, and up to three go at once', async () => {
+  const people = Object.fromEntries(['ana', 'bia', 'caio', 'davi', 'eva'].map((alias, i) => [alias, person(`551194444440${i}`)]));
+  const x = await whatsapp({ contacts: { conversations: people } });
+  await x.run(5);
+  const g = x.holdDownload();
+  x.zap.file(OWNER, 'video', 'film', { mime: 'video/mp4', caption: 'look' });
+  x.zap.receive(OWNER, 'and this');
+  await x.run();
+  x.zap.receive('5511944444400', 'from another one');
+  await until(() => x.texts().length, () => x.run(1, 1000));
+  assert.deepEqual(x.texts(), ['from another one']);
+  for (const i of [1, 2, 3, 4]) x.zap.file(`551194444440${i}`, 'document', `file ${i}`, { name: `${i}.pdf` });
+  await until(() => g.reached === 3, () => x.run(1, 1000));
+  await x.run(3, 1000);
+  assert.equal(g.reached, 3);
+  g.release();
+  await until(() => x.replies().length === 7, () => x.run(1, 1000));
+  await x.run(3, 1000);
+  assert.deepEqual([g.reached, x.replies().length, listJson(x.c.incoming)], [5, 7, []], 'each file once');
+  assert.deepEqual(x.replies().filter((r) => r.conversation === 'owner').map((r) => [r.text, r.attachments.length]), [['look', 1], ['and this', 0]]);
+});
+
+test('a message deleted while its file downloads reaches nobody, and the file is not kept', async () => {
+  const x = await whatsapp();
+  const g = x.holdDownload();
+  const id = x.zap.file(OWNER, 'image', 'regret', { mime: 'image/jpeg' });
+  await x.run();
+  x.zap.remove(OWNER, id);
+  g.release();
+  await x.s.delivering;
+  await x.run(2);
+  assert.deepEqual([x.texts(), listJson(x.c.incoming), fs.readdirSync(x.c.received)], [[], [], []]);
+});
+
+test('stopping in the middle: an upload that did not leave goes back to the queue, and goes out once when it comes back', async () => {
+  const x = await whatsapp();
+  const g = x.holdSend(); // never opens
+  const p = requestFile(x.c, 'big.pdf', 'content', { created: x.clock });
+  await x.run();
+  await until(() => g.reached);
+  assert.equal(x.receipt(p).state, 'sending');
+  await x.stop();
+  assert.deepEqual([x.receipt(p).state, x.receipt(p).reason, x.receipt(p).attempts], ['queued', 'disconnected', 0]);
+  x.fresh();
+  await x.run(4);
+  assert.deepEqual([x.receipt(p).state, x.zap.sent.length], ['sent', 1]);
+});
+
+test('the stop command is seen during a send, which has a moment to finish', async () => {
+  const x = await whatsapp();
+  const g = x.holdSend();
+  const p = requestFile(x.c, 'big.pdf', 'content', { created: x.clock });
+  x.clock += 30_000;
+  const done = x.s.run({ step: 5 });
+  await until(() => g.reached);
+  fs.writeFileSync(path.join(x.c.commands, 'stop'), '');
+  await until(() => x.s.stopping);
+  g.release();
+  assert.equal(await done, 0);
+  assert.deepEqual([x.receipt(p).state, x.zap.sent.length], ['sent', 1]);
+});
+
+test('Telegram: stopping cuts a send that does not end, and it is not sent again', async () => {
+  const x = await telegram();
+  const g = gate();
+  x.tg.before = (method) => (method === 'sendMessage' ? g.wait() : null);
+  const p = x.request('halfway');
+  await x.run();
+  await until(() => g.reached);
+  assert.equal(x.receipt(p).state, 'sending');
+  await x.stop();
+  g.release();
+  x.tg.before = null;
+  await x.start();
+  await x.run(2);
+  assert.deepEqual([x.receipt(p).state, x.tg.sent.length], ['sending', 1]);
+});

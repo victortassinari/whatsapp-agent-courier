@@ -18,6 +18,8 @@ const MB = 1024 * 1024;
 export const TELEGRAM_LIMITS = { upload: 50 * MB, photo: 10 * MB, photoSides: 10_000, download: 20 * MB, caption: 1024 };
 /** How long each question for new messages stays open. */
 const POLL_SECONDS = 50;
+/** Stopping: how long the message that is going out has to finish. Windows gives little more when the terminal closes. */
+const LAST_SEND_WAIT = 3000;
 /** Failures before the request left: nothing was sent, for sure. */
 const NOT_CONNECTED = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT'];
 
@@ -147,13 +149,15 @@ export class Telegram {
 
   limits = TELEGRAM_LIMITS;
 
-  /** @param {{ file: string, log: Function, base?: string, pollSeconds?: number, retry?: number }} o `file`: where the token is. The last three are for tests. */
-  constructor({ file, log, base = API, pollSeconds = POLL_SECONDS, retry = 2000 }) {
-    Object.assign(this, { file, log, base, pollSeconds, retry });
+  /** @param {{ file: string, log: Function, base?: string, pollSeconds?: number, retry?: number, lastSendWait?: number }} o `file`: where the token is. The last four are for tests. */
+  constructor({ file, log, base = API, pollSeconds = POLL_SECONDS, retry = 2000, lastSendWait = LAST_SEND_WAIT }) {
+    Object.assign(this, { file, log, base, pollSeconds, retry, lastSendWait });
     this.state = { status: 'disconnected', reason: 'opening' };
     this.handlers = { receive() {}, confirm() {}, changed() {}, moved() {} };
     this.bot = null;
     this.offset = undefined;
+    this.cut = new AbortController(); // ends a send when stopping
+    this.leaving = null; // the send in progress
   }
 
   listen(handlers) { Object.assign(this.handlers, handlers); }
@@ -292,6 +296,8 @@ export class Telegram {
   async stop() {
     this.stopping = true;
     this.abort?.abort();
+    if (this.leaving) await Promise.race([this.leaving.catch(() => {}), pause(this.lastSendWait, this.cut.signal)]);
+    this.cut.abort();
     await this.loop;
     this.loop = null;
     return true;
@@ -348,7 +354,8 @@ export class Telegram {
     // Half an hour at most, counting on a 50 KB per second internet.
     const timeout = file ? Math.min(2 * 60_000 + fs.statSync(file.path).size / 50, 30 * 60_000) : 60_000;
     try {
-      const sent = await this.api.call(method, all, { file, timeout });
+      this.leaving = this.api.call(method, all, { file, timeout, signal: this.cut.signal });
+      const sent = await this.leaving;
       this.handlers.confirm(id, 'confirmed', idIn(jid, sent.message_id));
       return 'confirmed';
     } catch (e) {
@@ -356,7 +363,7 @@ export class Telegram {
       if (e.left) return 'uncertain';
       if (e.movedTo) this.handlers.moved(jid, e.movedTo);
       throw e;
-    }
+    } finally { this.leaving = null; }
   }
 
   /** Telegram has a closed list of reactions for bots, and ✅ is not in it. */

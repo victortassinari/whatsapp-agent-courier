@@ -33,7 +33,7 @@ export async function buildCourier({ contacts = {}, connected = true, ...extra }
   x.run = async (times = 1, jump = 30_000) => {
     for (let i = 0; i < times; i++) { x.clock += jump; await x.s.cycle(); await breathe(); }
   };
-  x.stop = async () => { x.s.stopping = true; x.s.abort.abort(); await x.engine.stop(); await x.s.delivering; await x.s.transcribing; };
+  x.stop = async () => { x.s.stopping = true; x.s.abort.abort(); await x.engine.stop(); await x.s.sending; await x.s.delivering; await x.s.transcribing; };
   x.restart = async (options) => { await x.stop(); x.fresh(options); await x.run(2, 1000); };
   x.end = async () => { await x.stop(); deleteDir(dir); };
   x.request = (text, more = {}) => request(x.c, text, { created: x.clock, ...more });

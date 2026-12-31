@@ -1,5 +1,6 @@
 /**
- * The courier of one account: a single cycle, one step at a time, with state always saved to disk. The engine is what talks to WhatsApp or to
+ * The courier of one account: a single cycle, one step at a time, with state always saved to disk. Only a long send and the downloads go on apart,
+ * so one does not hold up the other, nor the cycle. The engine is what talks to WhatsApp or to
  * Telegram. With more than one account there is one of these for each, over the same queue, receipts and replies (see `hub.mjs`).
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -28,6 +29,12 @@ const OPEN_TIMEOUT = 2 * 60_000;
 const UNPROVEN_DELAY = 5000;
 /** Failures while delivering the same message before giving up on it and notifying. */
 const MAX_FAILURES = 5;
+/** How long a cycle waits for a send or a delivery it started. After that they go on apart, and the cycle takes care of the rest. */
+const PATIENCE = 5000;
+/** Files being downloaded at once, each of another conversation. */
+const MAX_DOWNLOADS = 3;
+/** Asked to stop in the middle of a send: how long it has to finish before the connection closes. `--stop` waits 90 seconds in all. */
+const LAST_SEND_WAIT = 30_000;
 
 /** Agent-facing notes for messages the courier could not turn into a person's text. */
 const TEXTS = {
@@ -56,10 +63,11 @@ export class Service {
    * setup assistant can show it in another terminal.
    * With more than one account: `account` is this one's alias, `c` has its paths, `shared` has what all of them use (`receipts` and `live()`, the
    * aliases running now), `save` receives the state instead of the file, and `onStop` is called when the owner asks the courier to stop.
+   * `patience` is for tests.
    */
   constructor({ c, engine, log, notify, say = console.log, now = Date.now, pair = false, saveTarget = false, onCode = null,
-    account = MAIN_ACCOUNT, shared = null, save = (state) => writeJson(c.state, state), before = readJson(c.state, {}), onStop = () => {} }) {
-    Object.assign(this, { c, engine, log, notify, say, now, onCode, pairRequested: pair, targetRequested: saveTarget, account, save, onStop });
+    account = MAIN_ACCOUNT, shared = null, save = (state) => writeJson(c.state, state), before = readJson(c.state, {}), onStop = () => {}, patience = PATIENCE }) {
+    Object.assign(this, { c, engine, log, notify, say, now, onCode, pairRequested: pair, targetRequested: saveTarget, account, save, onStop, patience });
     this.started = now();
     this.lastCycle = now();
     this.everConnected = before.everConnected === true;
@@ -74,6 +82,12 @@ export class Service {
     this.markFailures = new Map(); // per message: { times, until }
     this.toReact = []; // delivered messages that have not received 👍 yet; memory only, one attempt each
     this.delivering = null; // the delivery in progress, one at a time
+    this.stuck = new Set(); // conversations whose turn failed: tried again on the next cycle, never at once
+    this.downloading = new Map(); // name of the message -> its download in progress
+    this.downloaded = new Map(); // name of the message -> its attachments, until it is delivered
+    this.fileEnded = false; // a download ended since the last look at the messages
+    this.sending = null; // the send in progress, one at a time
+    this.leaving = null; // id of the request in it
     /** Calls running, names of the messages in them, and messages ready whose turn has not come. */
     this.transcriptions = new Set();
     this.beingTranscribed = new Set();
@@ -248,7 +262,11 @@ export class Service {
       this.#attempt('queue', () => this.#markWaiting(opening ? 'connecting' : ['no_login', 'no_contacts'].includes(this.connection.reason) ? this.connection.reason : 'disconnected'));
       return;
     }
-    await this.#attemptAsync('sending', () => this.#sendStep());
+    // A large file can take minutes to go out: what arrives, and a request to stop, are not kept waiting for it.
+    if (!this.sending) {
+      this.sending = this.#attemptAsync('sending', () => this.#sendStep()).finally(() => { this.sending = null; });
+      await this.#shortly(this.sending);
+    }
     this.#reactNext();
     this.writeState();
   }
@@ -260,6 +278,13 @@ export class Service {
 
   async #attemptAsync(where, f) {
     try { return await f(); } catch (e) { this.log('passing_failure', { where, code: errorCode(e) }); return undefined; }
+  }
+
+  /** Waits for something, but only for a while. It goes on by itself. */
+  async #shortly(work, ms = this.patience) {
+    let t;
+    await Promise.race([work, new Promise((r) => { t = setTimeout(r, ms); })]);
+    clearTimeout(t);
   }
 
   async #connect() {
@@ -541,6 +566,7 @@ export class Service {
   }
 
   #receiveRequest(item, config) {
+    if (item.id === this.leaving) return; // it is going out now, and whoever sends it says how it ends
     const receipt = this.receipts.find((r) => r.id === item.id);
     if (receipt && ['sent', 'merged', 'refused', 'failed', 'expired'].includes(receipt.state)) {
       // Crashed between saving the receipt and deleting the request. Save again: the failure may have been in the receipt itself.
@@ -657,8 +683,9 @@ export class Service {
         if (receipt.reason !== wait) this.#receipt(item, 'queued', { reason: wait });
         continue;
       }
-      await this.#send(item, receipt, counter, conv, target);
-      return; // one send per cycle
+      this.leaving = item.id;
+      try { await this.#send(item, receipt, counter, conv, target); } finally { this.leaving = null; }
+      return; // one send at a time
     }
   }
 
@@ -912,20 +939,34 @@ export class Service {
     writeJson(path.join(this.c.outbox, `${id}.json`), { id, tag, type: 'notice', text: this.#L().service.guestLimit(this.account), urgent: false, agent: 'Courier', project: 'guests' });
   }
 
-  /** A large video can take minutes to download: after 5 seconds the cycle moves on, and notices go out meanwhile. */
+  /** Without a saved target the owner has not confirmed their own number yet: everything waits on disk. */
+  #mayDeliver() { return this.engine.running && !!this.pairing && !this.#targetReason(); }
+
+  /** A large video can take minutes to download: after a while the cycle moves on, and notices go out meanwhile. */
   async #deliverSome() {
-    // Without a saved target the owner has not confirmed their own number yet: everything waits on disk.
-    if (!this.engine.running || !this.pairing || this.#targetReason()) return;
-    this.delivering ??= this.#deliverIncoming()
+    this.stuck.clear();
+    // Waiting for a download: it looks again, because something may have arrived in another conversation.
+    if (this.delivering) { this.lookAgain?.(); return; }
+    if (!this.#mayDeliver()) return;
+    this.delivering = this.#deliverIncoming()
       .catch((e) => this.log('passing_failure', { where: 'delivery', code: errorCode(e) }))
       .finally(() => { this.delivering = null; });
-    let t;
-    await Promise.race([this.delivering, new Promise((r) => { t = setTimeout(r, 5000); })]);
-    clearTimeout(t);
+    await this.#shortly(this.delivering);
   }
 
+  /** The only one that delivers. Downloads go apart, and each one that ends, or each cycle, makes it look at the messages again. */
   async #deliverIncoming() {
-    const stopped = new Set(); // conversations where a message could not be delivered yet: the following ones wait, so the order is not swapped
+    do {
+      this.fileEnded = false;
+      await this.#deliverReady();
+      if (!this.fileEnded && this.downloading.size) await Promise.race([...this.downloading.values(), new Promise((r) => { this.lookAgain = r; })]);
+    } while (this.downloading.size || (this.fileEnded && !this.stopping));
+  }
+
+  /** Delivers, in order, what does not depend on a file that is still coming. */
+  async #deliverReady() {
+    if (!this.#mayDeliver()) return;
+    const stopped = new Set(this.stuck); // conversations where a message could not be delivered yet: the following ones wait, so the order is not swapped
     for (const name of listJson(this.c.incoming)) {
       if (this.stopping) return;
       const read = readWithStatus(path.join(this.c.incoming, name));
@@ -933,8 +974,10 @@ export class Service {
       if (!('data' in read)) continue;
       const x = read.data;
       if (this.now() < x.after || stopped.has(x.conversation)) continue;
+      if (this.downloading.has(name)) { stopped.add(x.conversation); continue; }
+      const wait = () => { stopped.add(x.conversation); if (!this.downloading.has(name)) this.stuck.add(x.conversation); };
       try {
-        if (!await this.#deliver(name, x)) stopped.add(x.conversation);
+        if (!await this.#deliver(name, x)) wait();
         else this.deliveryFailures.delete(name);
       } catch (e) {
         const times = (this.deliveryFailures.get(name) ?? 0) + 1;
@@ -942,7 +985,7 @@ export class Service {
         this.log('delivery_failed', { code: errorCode(e), times });
         // A strange message must not silence the conversation forever.
         if (times >= MAX_FAILURES) this.#attempt('delivery', () => { this.#writeReply(name, x, { notice: TEXTS.failed }); this.#done(name); });
-        else stopped.add(x.conversation);
+        else wait();
       }
     }
   }
@@ -954,6 +997,7 @@ export class Service {
     this.seen = new Set([...this.seen].slice(-3000));
     writeJson(this.c.seen, [...this.seen]);
     fs.rmSync(path.join(this.c.incoming, name), { force: true });
+    this.downloaded.delete(name);
     return true;
   }
 
@@ -1005,9 +1049,9 @@ export class Service {
     if (m.tampered && this.seen.has(editId)) return this.#done(name);
 
     m.text = await replaceMentions(m.text, m.mentions, (jid, digits) => this.#mentionAlias(x.key.remoteJid, jid, digits, people));
-    const attachments = m.media ? await this.#download(name, x, msg, m.media) : [];
+    const attachments = m.media ? this.#attachmentsOf(name, x, msg, m.media) : [];
     if (!attachments) return false;
-    if (!fs.existsSync(path.join(this.c.incoming, name))) return true; // deleted during download
+    if (!fs.existsSync(path.join(this.c.incoming, name))) return true; // deleted meanwhile
     this.#writeReply(name, x, { m, conv, who, attachments, edited, uncertain: m.tampered });
     this.#done(name, id, ...(editId ? [editId] : []));
     // Seen is for what arrived whole: if a file was missing, the person must not think everything is here.
@@ -1117,29 +1161,42 @@ export class Service {
     return { ...q, text: String(readJson(path.join(conv?.type === 'guest' ? this.c.guestReplies : this.c.replies, `${item.replyTo}.json`))?.text ?? '').slice(0, 300) };
   }
 
-  /** Downloads the file of a message. Returns the list for the reply, or null to try again later (up to 3 times). */
-  async #download(name, x, msg, { content, name: suggested, size }) {
+  /** The list for the reply, or null while the file is not here. The download starts here and goes on apart: only its own conversation waits for it. */
+  #attachmentsOf(name, x, msg, { content, name: suggested, size }) {
+    const ready = this.downloaded.get(name);
+    if (ready) return ready;
     const configured = this.config.files.receivedMB;
     const limit = Math.min(configured, this.engine.limits?.download ?? Infinity);
     const big = { error: limit < configured ? 'larger than 20 MB, the most a Telegram bot can download; see it on your phone' : 'larger than the configured limit; see it on your phone', ...(size ? { size } : {}) };
     if (size > limit) { this.log('attachment_refused', { bytes: size }); return [big]; }
-    if (!this.connected) return null;
+    if (!this.connected || this.downloading.size >= MAX_DOWNLOADS) return null;
+    this.downloading.set(name, this.#download(name, x, msg, { content, suggested, limit, big })
+      .catch((e) => this.log('passing_failure', { where: 'download', code: errorCode(e) }))
+      .finally(() => { this.downloading.delete(name); this.fileEnded = true; }));
+    return null;
+  }
+
+  /** Downloads the file of a message and leaves the list for the reply in `downloaded`; or nothing, to try again later (up to 3 times). */
+  async #download(name, x, msg, { content, suggested, limit, big }) {
     const temporary = path.join(this.c.incoming, `${name}.part.tmp`);
     try {
       await this.engine.download({ key: x.key, msg }, content, temporary, limit);
+      if (!fs.existsSync(path.join(this.c.incoming, name))) return; // deleted during the download
       const a = keepReceived(temporary, suggested, { received: this.c.received, day: localDay(new Date(this.now())), label: this.engine.label });
       this.log('attachment_received', { type: a.type, bytes: a.size }); // no file name
       this.deliveryFailures.delete(`${name}.attachment`);
-      return [a];
+      this.downloaded.set(name, [a]);
     } catch (e) {
-      if (e.code === 'too_large') return [big];
-      if (!this.connected || this.stopping) return null;
+      if (e.code === 'too_large') { this.downloaded.set(name, [big]); return; }
+      this.stuck.add(x.conversation);
+      if (!this.connected || this.stopping) return;
       const times = (this.deliveryFailures.get(`${name}.attachment`) ?? 0) + 1;
       this.deliveryFailures.set(`${name}.attachment`, times);
       this.log('attachment_not_downloaded', { code: errorCode(e), times });
-      if (times < 3) return null;
+      if (times < 3) return;
       this.deliveryFailures.delete(`${name}.attachment`);
-      return [{ error: 'could not download it; see it on your phone' }];
+      this.stuck.delete(x.conversation);
+      this.downloaded.set(name, [{ error: 'could not download it; see it on your phone' }]);
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 
@@ -1336,9 +1393,11 @@ export class Service {
         if (!this.stopping) await new Promise((r) => { const t = setTimeout(r, step); this.wake = () => { clearTimeout(t); r(); }; });
       }
     } finally {
+      // The owner asked, and nothing is urgent: what is going out ends first, so nobody is left without knowing whether it went out.
+      if (!this.closing && this.sending) await this.#shortly(this.sending, LAST_SEND_WAIT);
       clearInterval(beat);
       const clean = await (this.closing ?? this.engine.stop());
-      await this.delivering;
+      await Promise.all([this.sending, this.delivering, ...this.downloading.values()]);
       this.log('stopped', { clean });
       await this.#changeConnection({ status: 'disconnected', reason: 'courier_stopped' }).catch(() => {});
       this.writeState();
