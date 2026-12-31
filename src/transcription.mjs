@@ -6,6 +6,9 @@ import { ROOT } from './python.mjs';
 /** Text longer than this is cut: the message goes whole into an agent's context. */
 const MAX_LENGTH = 20_000;
 
+/** Past the deadline and killed: how long a program has to really end, before it is left behind. */
+const LAST_WAIT = 3000;
+
 const whole = (value, max) => (Number.isInteger(value) ? Math.min(max, Math.max(1, value)) : 1);
 
 /**
@@ -31,25 +34,34 @@ function result(output) {
  * Runs the command with the audio paths at the end and returns `{ output }` or `{ error }`. Standard error is
  * discarded, because it may carry the file name. No shell: the audio name is never interpreted as a command. It runs in the courier
  * folder: transcribers often call other programs (ffmpeg) by name, and Windows looks for them first in the folder they run in.
+ * The deadline counts for the output too: a program that opened another one and ended leaves the output open for as long as that one lives.
  */
 function execute({ command, timeoutSeconds }, audios, signal) {
   return new Promise((ready) => {
     let output = '';
-    let expired = false;
+    let exit = null; // code it ended with, while the output is still open
     let child;
     try {
       child = spawn(command[0], [...command.slice(1), ...audios], {
         cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, signal, env: { ...process.env, PYTHONUTF8: '1' },
       });
     } catch { ready({ error: 'the transcription command did not open' }); return; }
-    const timer = setTimeout(() => { expired = true; child.kill(); }, timeoutSeconds * 1000);
-    const finish = (r) => { clearTimeout(timer); ready(r); };
+    let timer;
+    const finish = (r) => { clearTimeout(timer); child.stdout?.destroy(); ready(r); }; // only the first answer counts
+    const ended = (code) => finish(code === 0 ? { output } : { error: 'the transcription failed' });
+    const late = () => finish({ error: 'the transcription timed out' });
+    timer = setTimeout(() => {
+      // It ended well and said something: what holds the output open is another program, and the text is already here.
+      if (exit === 0 && output.trim()) { ended(0); return; }
+      if (exit !== null) { late(); return; }
+      child.removeAllListeners('close').once('exit', late);
+      child.kill();
+      timer = setTimeout(() => { child.kill('SIGKILL'); late(); }, LAST_WAIT);
+    }, timeoutSeconds * 1000);
     child.stdout.setEncoding('utf8').on('data', (x) => { if (output.length <= MAX_LENGTH * audios.length) output += x; });
     child.on('error', () => finish({ error: 'the transcription command did not open' }));
-    child.on('close', (code) => {
-      if (expired) return finish({ error: 'the transcription timed out' });
-      return finish(code === 0 ? { output } : { error: 'the transcription failed' });
-    });
+    child.on('exit', (code) => { exit = code ?? 1; });
+    child.on('close', ended);
   });
 }
 

@@ -12,6 +12,7 @@ import { runningOwner } from '../src/lock.mjs';
 import { Service } from '../src/service.mjs';
 import { runningNow } from '../src/setup.mjs';
 import { Telegram } from '../src/telegram.mjs';
+import { transcribe } from '../src/transcription.mjs';
 import { BOT, FakeTelegram, TOKEN } from './fake-telegram.mjs';
 import { OWNER, breathe, buildCourier, deleteDir, newDir, receipt, replies, request, requestFile } from './helpers.mjs';
 
@@ -242,4 +243,25 @@ test('another program with the number of a dead courier is not the courier: noth
     assert.equal(runningOwner({ pid: child.pid, created: now }, () => now - 500), child.pid);
     assert.equal(runningOwner({ pid: child.pid, created: now - 1 }, () => null), child.pid);
   } finally { child.kill(); deleteDir(dir); }
+});
+
+test('a transcriber that opened another program and ended does not hold the queue past the deadline', async () => {
+  const dir = newDir();
+  const release = path.join(dir, 'release');
+  // The one left behind keeps the output open until the file exists, and never for more than 20 seconds. Detached: on Windows, Node would end it with its parent.
+  const left = `setInterval(() => { if (require('fs').existsSync(${JSON.stringify(release)})) process.exit(); }, 50); setTimeout(() => process.exit(), 20_000)`;
+  const script = path.join(dir, 'transcribe.cjs');
+  const run = (end) => {
+    fs.writeFileSync(script, `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(left)}], { detached: true, windowsHide: true, stdio: ['ignore', 'inherit', 'ignore'] }).unref();\n${end}`);
+    return transcribe({ command: [process.execPath, script], timeoutSeconds: 1 }, 'x.ogg');
+  };
+  try {
+    assert.deepEqual(await run('console.log("heard it")'), { text: 'heard it' });
+    assert.match((await run('')).error, /timed out/);
+    assert.match((await run('setInterval(() => {}, 1000)')).error, /timed out/);
+  } finally {
+    fs.writeFileSync(release, '');
+    await new Promise((r) => { setTimeout(r, 300); }); // Windows does not delete the folder of a program that is still running
+    deleteDir(dir);
+  }
 });
