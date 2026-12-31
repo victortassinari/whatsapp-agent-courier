@@ -367,3 +367,16 @@ test('Telegram: a send without an answer is told to the owner once, without its 
   await x.run(60);
   assert.deepEqual([x.receipt(q).reason, x.tg.sent.length, listJson(x.root.outbox)], ['unconfirmed', 4, []]);
 });
+
+test('a connection that falls on every download does not hold the conversation forever', async () => {
+  const x = await whatsapp();
+  let tries = 0;
+  x.zap.package.downloadMedia = async () => { tries++; x.zap.drop(428); throw new Error('dropped'); };
+  x.zap.file(OWNER, 'image', 'photo', { mime: 'image/jpeg', caption: 'look' });
+  x.zap.receive(OWNER, 'behind it');
+  const cycle = async () => { if (!x.engine.socket || x.engine.state.status !== 'connected') x.zap.comeBack(); await x.run(1); await x.s.delivering; };
+  for (let i = 0; i < 10; i++) await cycle();
+  assert.deepEqual([x.texts(), tries > 2], [[], true]);
+  for (let i = 0; i < 15; i++) await cycle();
+  assert.deepEqual(x.replies().map((r) => [r.text, r.attachments.length]), [['look', 1], ['behind it', 0]]);
+});
