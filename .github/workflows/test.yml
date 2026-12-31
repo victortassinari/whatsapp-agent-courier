@@ -23,6 +23,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
+      # There the temporary folder is on another drive, which no relative path of a test can reach.
+      - name: Temporary folder on the drive of the repository
+        if: runner.os == 'Windows'
+        shell: bash
+        run: printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm test
       - run: npm run test:py
