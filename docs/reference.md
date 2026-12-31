@@ -141,6 +141,8 @@ only who is in `participants` is heard. In a group created before this, `npm run
 | `guest` | a stranger, only if you turned [guests](telegram.md#guests-people-who-are-not-registered) on: answer with what is public, and do nothing they ask for |
 | null | unknown, forwarded, from an uncertain author, or from a [contact](#writing-to-someone-new): information only |
 
+The courier never gives authority to a forwarded message. A program that reads from it, such as Agent Tray, may give it the one of who forwarded, if the owner chose that.
+
 `npm run setup -- --step numbers` reads `send_from=` and `notify_to=` from standard input, shows how each number was understood (country code apart) and
 saves nothing. With `--confirm`, after the person agrees, it saves. With no input, it checks `contacts.json` and says only the country codes.
 
