@@ -147,7 +147,8 @@ This instruction guides the agent; it is not a technical fence. What limits what
 ## Files, photos, videos and audio
 
 **Sending.** JPG, PNG, WEBP, MP4, MOV, 3GP and M4V go as media; the rest, as documents. `as_document` sends the image without losing quality. If one of
-the batch is refused, none goes out. Each file counts in the daily cap, if there is one.
+the batch is refused, none goes out, also when it is the courier that refuses it (the 50 MB of a Telegram bot, for example): the others get the reason
+`batch_refused`. Each file counts in the daily cap, if there is one.
 
 Refused in any conversation: `.env`, `.pem`, `.key`, `id_rsa`, `credentials` and look-alikes; the password files of the browsers; credential folders
 (`.ssh`, `.aws` and others); the courier's data folder; and text files that look like a secret or a CPF. **PDF, Office, ZIP and images have no content
