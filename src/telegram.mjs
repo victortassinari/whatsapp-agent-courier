@@ -73,6 +73,7 @@ export class BotApi {
   }
 
   async #fetch(address, options, timeout, signal) {
+    if (signal?.aborted) throw new EngineError('disconnected'); // nothing left
     try {
       // A redirect would take the token to another address.
       return await fetch(this.base + address, { redirect: 'error', ...options, signal: AbortSignal.any([AbortSignal.timeout(Math.ceil(timeout)), ...(signal ? [signal] : [])]) });
@@ -394,7 +395,8 @@ export class Telegram {
   }
 
   async #send(method, jid, params, id, quote, file = null) {
-    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    // Stopping, it would be cut halfway, and nobody would know whether it went out.
+    if (this.state.status !== 'connected' || this.stopping) throw new EngineError('disconnected');
     const { other } = this;
     const all = { chat_id: Number(jid), ...params, ...(quote ? { reply_parameters: { message_id: Number(quote.id.split(':')[1]), allow_sending_without_reply: true } } : {}) };
     // Half an hour at most, counting on a 50 KB per second internet.

@@ -39,7 +39,7 @@ export class Hub {
       const now = list.find((a) => a.alias === alias);
       if (now?.network === x.network) continue;
       x.removed = true;
-      x.service.stop();
+      x.service.finish();
     }
     for (const a of list) {
       if (this.running.has(a.alias)) continue;
@@ -58,7 +58,7 @@ export class Hub {
     const service = new Service({
       c, engine, log, account: alias, shared: this.shared, say: (t) => this.say(named(t)), notify: (title, text) => this.notify(title, named(text)),
       before: this.before.accounts?.find((x) => x.alias === alias) ?? (alias === MAIN_ACCOUNT ? this.before : {}),
-      save: (state) => { this.states.set(alias, state); this.#save(); }, onStop: () => this.stop(), ...asked, onCode: asked.pair ? this.onCode : null,
+      save: (state) => { this.states.set(alias, state); this.#save(); }, onStop: () => this.finish(), ...asked, onCode: asked.pair ? this.onCode : null,
     });
     const x = { service, network };
     this.running.set(alias, x);
@@ -97,8 +97,15 @@ export class Hub {
     return this.exitCode;
   }
 
+  /** The owner asked: each account has a while to end the send in progress. */
+  finish() {
+    this.stopping = true;
+    for (const x of this.running.values()) x.service.finish();
+    this.wake?.();
+  }
+
+  /** The system asked, or the terminal closed: every account closes its connection now, even one that was finishing. */
   stop() {
-    if (this.stopping) return;
     this.stopping = true;
     for (const x of this.running.values()) x.service.stop();
     this.wake?.();

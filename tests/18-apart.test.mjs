@@ -187,6 +187,40 @@ test('Telegram: stopping cuts a send that does not end, and it is not sent again
   assert.deepEqual([x.receipt(p).state, x.tg.sent.length], ['sending', 1]);
 });
 
+test('Telegram: a send that would start after the stop does not start, and stays in the queue', async () => {
+  const x = await telegram();
+  const [file, text] = [requestFile(x.root, 'a.txt', 'content', { created: x.clock }), x.request('behind it')];
+  // The stop comes while the copy is being read again, just before the send.
+  let leaving = null;
+  Object.defineProperty(x.s, 'leaving', { get: () => leaving, set(v) { leaving = v; if (v) queueMicrotask(() => x.s.stop()); } });
+  await x.run();
+  assert.equal(x.s.stopping, true);
+  await x.s.closing;
+  await x.s.sending;
+  // What was already on its way to the engine is refused there too.
+  await assert.rejects(x.engine.sendText(String(TG_OWNER), 'late', 'id'), { code: 'disconnected' });
+  await assert.rejects(x.engine.api.call('sendMessage', {}, { signal: AbortSignal.abort() }), (e) => e.code === 'disconnected' && !e.left);
+  assert.deepEqual([x.receipt(file).state, x.receipt(file).attempts, x.receipt(text).state, x.tg.sent.length], ['queued', 0, 'queued', 0]);
+  await x.start();
+  await x.run(3);
+  assert.deepEqual([x.receipt(file).state, x.receipt(text).state, x.tg.sent.length], ['sent', 'sent', 2]);
+});
+
+test('Telegram: stopping with a send in progress and another in the queue: only the first is in doubt', async () => {
+  const x = await telegram();
+  const g = gate();
+  x.tg.before = (method) => (method === 'sendMessage' ? g.wait() : null);
+  const [first, second] = [x.request('one'), x.request('two')];
+  await x.run();
+  await until(() => g.reached);
+  x.s.stop();
+  await x.s.closing;
+  await x.s.sending;
+  await x.run();
+  g.release();
+  assert.deepEqual([x.receipt(first).state, x.receipt(second).state, x.receipt(second).attempts, x.tg.sent.length], ['sending', 'queued', 0, 1]);
+});
+
 test('a file that fails is tried again, each time later, and arrives when the network comes back', async () => {
   const x = await whatsapp();
   const { downloadMedia } = x.zap.package;

@@ -177,3 +177,52 @@ test('step by step, with the real commands: only Telegram, and then a WhatsApp b
     deleteDir(dir);
   }
 });
+
+/** Both accounts with a send that only ends when `release` is called. */
+async function bothSending() {
+  const x = await build(BOTH);
+  await x.on('whatsapp');
+  await x.on('telegram');
+  const opened = new Promise((r) => { x.release = r; });
+  const engineOf = (alias) => x.hub.running.get(alias).service.engine;
+  const { socket } = engineOf('whatsapp');
+  const { sendMessage } = socket;
+  socket.sendMessage = async (...a) => { await opened; return sendMessage(...a); };
+  x.tg.before = (method) => (method === 'sendMessage' ? opened : null);
+  engineOf('telegram').lastSendWait = 20;
+  x.sending = [request(x.c, 'by whatsapp'), request(x.c, 'by telegram', { to: 'telegram' })];
+  x.states = () => x.sending.map((p) => receipt(x.c, p)?.state);
+  await wait(() => x.states().every((s) => s === 'sending') && x.tg.sent.length, 'both sending');
+  return x;
+}
+
+test('asked to stop, every account ends its send first; an account taken out of the file, too', async () => {
+  const x = await bothSending();
+  try {
+    writeContacts(x.c, {});
+    await wait(() => x.hub.running.get('telegram')?.service.stopping, 'telegram leaving');
+    fs.writeFileSync(path.join(x.c.commands, 'stop'), '');
+    await wait(() => x.hub.stopping, 'stopping');
+    await new Promise((r) => { setTimeout(r, 200); });
+    assert.deepEqual(x.states(), ['sending', 'sending']);
+    x.release();
+    assert.equal(await x.done, 0);
+    assert.deepEqual(x.states(), ['sent', 'sent']);
+  } finally { x.release(); await x.end(); }
+});
+
+test('both accounts wait for the stop the owner asked for, and a signal from the system in the middle closes them at once', async () => {
+  const x = await bothSending();
+  try {
+    fs.writeFileSync(path.join(x.c.commands, 'stop'), '');
+    await wait(() => x.hub.stopping, 'stopping');
+    await new Promise((r) => { setTimeout(r, 200); });
+    assert.deepEqual(x.states(), ['sending', 'sending'], 'neither was cut');
+    const before = Date.now();
+    x.hub.stop();
+    await x.done;
+    assert.ok(Date.now() - before < 15_000);
+    // On WhatsApp it had not been built: it goes out next time. On Telegram there is no telling.
+    assert.deepEqual(x.states(), ['queued', 'sending']);
+  } finally { x.release(); await x.end(); }
+});
