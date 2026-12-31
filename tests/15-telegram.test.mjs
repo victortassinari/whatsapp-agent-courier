@@ -49,7 +49,7 @@ async function build({ contacts, owner = OWNER, ...options } = {}) {
   };
   x.request = (text, more = {}) => request(root, text, { created: x.clock, ...more });
   x.receipt = (p) => receipt(root, p);
-  x.end = async () => { x.s.stopping = true; x.s.abort.abort(); await x.engine.stop(); await x.s.delivering; await x.s.transcribing; x.tg.close(); deleteDir(dir); };
+  x.end = async () => { x.s.stopping = true; x.s.abort.abort(); await x.engine.stop(); await x.s.sending; await x.s.delivering; await x.s.transcribing; x.tg.close(); deleteDir(dir); };
   open.push(x);
   return x;
 }

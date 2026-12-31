@@ -20,6 +20,7 @@ export class FakeTelegram {
     this.members = new Map(); // `${chat}/${user}` -> status
     this.chats = new Set(); // whom the bot can reach
     this.failures = []; // { method, status, description, parameters } answered once each, in order
+    this.before = null; // async function called with the method and its parameters before each answer, to hold one
     this.n = 0;
   }
 
@@ -55,6 +56,7 @@ export class FakeTelegram {
       }
     } else params = JSON.parse(body);
     if (rest !== 'getUpdates') this.calls.push({ method: rest, params, file });
+    await this.before?.(rest, params);
     const i = this.failures.findIndex((f) => f.method === rest);
     if (i >= 0) { const [f] = this.failures.splice(i, 1); refuse(f.status, f.description ?? 'failure', f.parameters); return; }
     const ok = (result) => reply(200, { ok: true, result });

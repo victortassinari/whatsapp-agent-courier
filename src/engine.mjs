@@ -267,6 +267,7 @@ export class Engine {
     const deadline = defer(8000);
     try {
       if (await Promise.race([s.disconnect().then(() => s.destroy()), deadline.p]) === 'timeout') clean = false;
+      this.cutSend?.(clean ? 'stopped' : 'timeout');
       await this.saving;
       this.#copy();
     } catch { clean = false; }
@@ -403,12 +404,20 @@ export class Engine {
   async #send(jid, content, id, limit = SEND_WAIT, quote = null) {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');
     const server = new Promise((r) => { this.waitingServer.set(id, r); });
+    // Stopping does not wait for an upload: with the connection closed, it would be for nothing.
+    const stopped = new Promise((r) => { this.cutSend = r; });
     this.built = false;
     let deadline = defer(limit);
     try {
       const quoted = quote && { key: { remoteJid: jid, fromMe: false, id: quote.id, ...(quote.participant ? { participant: quote.participant } : {}) }, message: { conversation: quote.text } };
       const sending = this.socket.sendMessage(jid, content, { messageId: id, ...(quoted ? { quoted } : {}) });
-      const msg = await Promise.race([sending, deadline.p]);
+      const msg = await Promise.race([sending, deadline.p, stopped]);
+      if (msg === 'stopped') {
+        sending.catch(() => {});
+        // Not even built when the connection closed: it cannot leave anymore.
+        if (!this.built) throw new EngineError('disconnected');
+        return 'uncertain';
+      }
       // Past the deadline, but it may still leave at any moment: there is no telling that it did not leave.
       if (msg === 'timeout') { sending.catch(() => {}); return 'uncertain'; }
       deadline.stop();
@@ -418,12 +427,14 @@ export class Engine {
       const r = await Promise.race([server, deadline.p]);
       return r === 'timeout' ? 'uncertain' : r;
     } catch (e) {
+      if (e instanceof EngineError) throw e;
       // Nothing left if the message was not even built, or if the package refused before writing. Timed out and network error after that are doubt.
       const http = httpCode(e);
       if (this.built && (!e?.isBoom || http === 408)) return 'uncertain';
       throw new EngineError([403, 404].includes(http) && isGroup(jid) ? 'group_no_access' : http === 428 ? 'disconnected' : `send_${http ?? e?.code ?? 'failed'}`);
     } finally {
       deadline.stop();
+      this.cutSend = null;
       this.waitingServer.delete(id);
     }
   }

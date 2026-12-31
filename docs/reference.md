@@ -155,7 +155,8 @@ check.** The lists live in `shared/`.
 
 **Receiving.** It stays in `received/YYYY-MM-DD/`, in the data folder. Nothing is opened or executed. In the name, what a shell could understand (quotes,
 `$`, `&` and the like) becomes `_`. What passes the limit, or does not download in three
-attempts, becomes a notice to see on the phone. Nothing is deleted on its own:
+attempts, becomes a notice to see on the phone. While a file downloads, the next messages of the same conversation wait for it, to keep the order; the
+other conversations do not. Up to three files download at once in each account. Nothing is deleted on its own:
 
 ```bash
 python client/courier.py clean-received --days 30    # 0 deletes all
@@ -219,6 +220,7 @@ Create `config.json` in the data folder with only what you want to change. It ta
 - `allowLinks: true` lets web links through **in every conversation**, even with a long code or token inside (a sign-in link, for example). Everyone in the
   conversation can open them. The text around the link is still checked, a link with user and password in the address is still refused, and `speak` and the
   content of files do not change.
+- One message goes out at a time. A large file that takes minutes to go out holds the next notices, never what arrives.
 - The interval never goes below 10 seconds, even if the file asks for it.
 - `maxLength`: the longest text of one message, in characters, up to 3000. A longer one is refused.
 - A notice stuck in the queue for more than `expireHours` is dropped, with a receipt. Nobody is told: `courier.py dropped` lists them, while the receipts are kept.
