@@ -346,3 +346,24 @@ test('files of one request: one that this network does not carry holds all of th
   assert.deepEqual([first, second, alone].map((p) => state(p)[0]), ['sent', 'sent', 'sent']);
   assert.deepEqual(x.tg.sent.map((s) => s.file.content), ['e', 'f', 'g']);
 });
+
+test('Telegram: a send without an answer is told to the owner once, without its text, and is never repeated', async () => {
+  const x = await telegram();
+  const noAnswer = () => x.tg.failures.push({ method: 'sendMessage', status: 502, description: 'Bad Gateway' });
+  noAnswer();
+  const p = x.request('the secret plan');
+  await x.run(5);
+  assert.deepEqual([x.receipt(p).state, x.tg.sent.length], ['sending', 1]);
+  await x.run(20);
+  assert.deepEqual([x.receipt(p).state, x.receipt(p).reason, x.tg.sent.length], ['failed', 'unconfirmed', 2]);
+  const { params } = x.tg.sent[1];
+  assert.equal(params.chat_id, TG_OWNER);
+  assert.ok(params.text.includes(p.tag) && params.text.includes('Claude Code') && !params.text.includes('the secret plan'));
+  // The notice itself without an answer: it ends there.
+  noAnswer();
+  const q = x.request('another one');
+  await x.run(1);
+  noAnswer();
+  await x.run(60);
+  assert.deepEqual([x.receipt(q).reason, x.tg.sent.length, listJson(x.root.outbox)], ['unconfirmed', 4, []]);
+});

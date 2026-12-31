@@ -705,8 +705,10 @@ export class Service {
       if (receipt?.state === 'sending') {
         // Already delivered to WhatsApp, and no answer came: repeating could duplicate it. Wait, and in the end say it is unknown.
         const timeout = CONFIRM_TIMEOUT + (item.file?.size ?? 0) / 100;
-        if (this.now() - (receipt.triedAt ?? receipt.created ?? 0) > timeout) this.#finish(item, 'failed', { reason: 'unconfirmed' });
-        else if (receipt.reason !== `waiting_for_${this.engine.network}`) this.#receipt(item, 'sending', { reason: `waiting_for_${this.engine.network}` });
+        if (this.now() - (receipt.triedAt ?? receipt.created ?? 0) > timeout) {
+          this.#finish(item, 'failed', { reason: 'unconfirmed' });
+          this.#attempt('tell_unconfirmed', () => this.#tellUnconfirmed(item));
+        } else if (receipt.reason !== `waiting_for_${this.engine.network}`) this.#receipt(item, 'sending', { reason: `waiting_for_${this.engine.network}` });
         continue;
       }
       // No receipt, just arrived: it goes through the check first. With a final receipt, only deletion is left: never send again.
@@ -987,9 +989,24 @@ export class Service {
   #guestLeftOut() {
     this.log('guest_left_out');
     if (!this.guests.firstRefusalToday()) return;
+    this.#tellOwner(this.#L().service.guestLimit(this.account), { project: 'guests' });
+  }
+
+  /**
+   * On Telegram a send that got no answer never gets one later, as on WhatsApp: the owner is told, on the phone, that a message may be missing.
+   * It is not sent again, because it may have arrived. Not about this same notice, or it would never end.
+   */
+  #tellUnconfirmed(item) {
+    if (this.engine.network !== 'telegram' || (item.agent === 'Courier' && item.project === 'unconfirmed')) return;
+    this.#tellOwner(this.#L().service.unconfirmed({ agent: item.agent, project: item.project, tag: item.tag, to: item.to }),
+      { project: 'unconfirmed', account: this.account, ...(item.urgent || item.now ? { now: true } : {}) });
+  }
+
+  /** A notice of the courier itself, through the queue, as any other. */
+  #tellOwner(text, extra) {
     const id = `${String(this.now()).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
     const tag = `#${[...randomBytes(4)].map((b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('')}`;
-    writeJson(path.join(this.c.outbox, `${id}.json`), { id, tag, type: 'notice', text: this.#L().service.guestLimit(this.account), urgent: false, agent: 'Courier', project: 'guests' });
+    writeJson(path.join(this.c.outbox, `${id}.json`), { id, tag, type: 'notice', text, urgent: false, agent: 'Courier', ...extra });
   }
 
   /** Without a saved target the owner has not confirmed their own number yet: everything waits on disk. */
