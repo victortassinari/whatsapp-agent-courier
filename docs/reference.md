@@ -120,6 +120,10 @@ any project) and `people`, each with `alias`, `role` and `permission`. `dropped`
 admin and writes the entry in `contacts.json`. Add other people from your phone, or in `participants` followed by `npm run add-members -- my-group`. Either way,
 only who is in `participants` is heard. In a group created before this, `npm run make-admin -- my-group` makes you an admin. If your privacy settings require an invite, the command says so.
 
+**Photo and invite link:** `npm run group-picture -- my-group "photo.jpg"` changes the photo of the group, cut to a square (the second number has to be allowed to edit
+the group). `npm run group-invite -- my-group` shows the link that lets people in (the second number has to be an admin). Whoever has the link gets in, so the courier only
+shows it: it goes to nobody by itself, and is in no log.
+
 **A group that already exists:** put the second number in it, from the phone; `npm run groups` shows the `id`.
 
 | Field | Rule |
@@ -295,7 +299,8 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
   and paste is also yours.
 - **Any program running as your user**, agents included, can read the data folder, put a message in the queue and forge one from you. See
   [who can write in the data folder](../SECURITY.md#who-can-write-in-the-data-folder).
-- **baileys and what it brings run as your user.** They are 51 packages, with pinned version and digest, and none of them runs a program when installed.
+- **baileys and what it brings run as your user.** They are 51 packages, with pinned version and digest, and none of them runs a program when installed. Besides them there is only [sharp](https://sharp.pixelplumbing.com/), which
+  opens the image you choose for the photo of a group, and nothing that arrives.
 - **A power loss at the exact moment a message arrives can lose it.** You notice by the missing 👍.
 - **The secret filter misses in both directions.** It blocks known formats.
 - **What is spoken leaves your computer.** With `voice.env`, the text of `speak` goes to ElevenLabs, and what happens there follows its terms.
@@ -350,6 +355,7 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 | `voice-usage.json` | no: date, characters, model and credits of each audio | no | you delete it |
 | `groups.json` | no: ids and group names | no | it is deleted when shown, or in 1 minute with the courier running |
 | `group-created.json` (the new group's result) | no | no | it is deleted when read |
+| `group-invite.json` (the invite link of a group) | the link | no | it is deleted when read |
 
 The message of a conversation that is not on the list never goes to disk, unless guests are on. The id of an old group may carry the number of whoever created it. The history of
 the conversations also stays in the WhatsApp of the two numbers.

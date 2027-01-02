@@ -101,6 +101,8 @@ the first command is found by your terminal.
 | `npm run create-group -- <alias> <project> "<name>"` | creates a group with only you in it, as an admin, and adds it to `contacts.json` |
 | `npm run add-members -- <alias>` | puts in the group whoever is in its `participants` and is not there yet |
 | `npm run make-admin -- <alias> [person]` | makes someone an admin of the group; without the person, you |
+| `npm run group-picture -- <alias> "<image>"` | changes the photo of the group |
+| `npm run group-invite -- <alias>` | shows the invite link of the group; it is sent to nobody |
 | `npm run courier -- <command>` | notify, ask, send, speak, read, accounts, conversations and status from the terminal |
 | `npm run register`, `npm run unregister` | adds the courier to the agents and takes it out ([details](docs/agents.md)) |
 | `npm run pair`, `npm run target` | changes the login; confirms a new destination number |

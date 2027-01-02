@@ -25,7 +25,7 @@ after(async () => { for (const s of isOpen) await s.destroy(); deleteDir(dir); }
 
 test('the socket has everything the engine calls, and does not connect by itself', () => {
   const s = create();
-  for (const f of ['connect', 'disconnect', 'destroy', 'sendMessage', 'requestPairingCode', 'onWhatsApp', 'groupMetadata', 'groupParticipantsUpdate', 'groupFetchAllParticipating', 'updateMediaMessage']) assert.equal(typeof s[f], 'function', f);
+  for (const f of ['connect', 'disconnect', 'destroy', 'sendMessage', 'requestPairingCode', 'onWhatsApp', 'groupMetadata', 'groupParticipantsUpdate', 'groupFetchAllParticipating', 'updateProfilePicture', 'groupInviteCode', 'updateMediaMessage']) assert.equal(typeof s[f], 'function', f);
   for (const f of ['getPNForLID', 'getLIDForPN']) assert.equal(typeof s.signalRepository.lidMapping[f], 'function', f);
   // The stand-in must not have a function the real one does not have.
   const fake = new FakeWhatsapp().package.createSocket({ auth: { creds: {} } });

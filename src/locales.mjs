@@ -127,6 +127,17 @@ Start with everyone on read.`,
       },
       notConfirmed: (code) => `Not confirmed (${code}). Running it again is safe.`,
     },
+    groupPicture: {
+      done: 'Done: the group has a new photo.',
+      badImage: 'This file does not open as an image. Usage: npm run group-picture -- <group alias> "<image file>"',
+      errors: { group: 'There is no group with this alias in contacts.json.', not_allowed: 'WhatsApp refused. The second number must be in the group and, if only admins may edit it, be one of them.' },
+      notConfirmed: (code) => `Not confirmed (${code}). Running it again is safe.`,
+    },
+    groupInvite: {
+      careful: 'Whoever has this link gets into the group. It was sent to nobody.',
+      errors: { group: 'There is no group with this alias in contacts.json.', not_allowed: 'WhatsApp refused. The second number must be an admin of the group.' },
+      notConfirmed: (code) => `The link did not come (${code}). Try again.`,
+    },
     createGroup: {
       refused: (reason) => `Nothing was created: ${reason}.`,
       reasons: {
@@ -550,6 +561,17 @@ Comece com todos em leitura.`,
         refused: 'O WhatsApp recusou. A pessoa precisa estar no grupo, e o segundo número precisa ser admin dele.',
       },
       notConfirmed: (code) => `Não foi confirmado (${code}). Pode rodar de novo.`,
+    },
+    groupPicture: {
+      done: 'Pronto: o grupo está com a foto nova.',
+      badImage: 'Esse arquivo não abre como imagem. Uso: npm run group-picture -- <apelido do grupo> "<arquivo da imagem>"',
+      errors: { group: 'Não há grupo com esse apelido em contacts.json.', not_allowed: 'O WhatsApp recusou. O segundo número precisa estar no grupo e, se só admins podem editar, ser um deles.' },
+      notConfirmed: (code) => `Não foi confirmado (${code}). Pode rodar de novo.`,
+    },
+    groupInvite: {
+      careful: 'Quem tiver este link entra no grupo. Ele não foi enviado a ninguém.',
+      errors: { group: 'Não há grupo com esse apelido em contacts.json.', not_allowed: 'O WhatsApp recusou. O segundo número precisa ser admin do grupo.' },
+      notConfirmed: (code) => `O link não veio (${code}). Tente de novo.`,
     },
     createGroup: {
       refused: (reason) => `Nada foi criado: ${reason}.`,
