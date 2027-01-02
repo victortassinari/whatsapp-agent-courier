@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
+import sharp from 'sharp';
 import { paths, writeJson, readJson } from '../src/files.mjs';
-import { doctor, stop, target, groups, createGroup, addMembers, makeAdmin, readDiagnosis, start, pair } from '../src/courier.mjs';
+import { doctor, stop, target, groups, createGroup, addMembers, makeAdmin, setPicture, inviteLink, readDiagnosis, start, pair } from '../src/courier.mjs';
 import { cleanNumber } from '../src/contacts.mjs';
 import { openSession, setAsideOldSession } from '../src/session.mjs';
 import { deleteDir, ACCOUNT, OWNER, writeContacts, writePairing, buildCourier, newDir } from './helpers.mjs';
@@ -261,6 +262,29 @@ test('add members: only who is in contacts.json and still outside, without numbe
   assert.equal(await admin('team', 'beto'), 0);
   assert.equal(zap.groups.get(id).participants[1].admin, 'admin');
   assert.equal(zap.groups.get(id).participants[0].admin, undefined);
+  // The photo: cut to a square JPEG here, before anything is asked of WhatsApp.
+  const file = path.join(dir, 'wide photo.png');
+  await sharp({ create: { width: 900, height: 300, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 0.5 } } }).png().toFile(file);
+  const photo = (alias, image = file) => setPicture({ dir, alias, file: image, say: (t) => said.push(t) });
+  assert.equal(await photo('team', c.contacts), 2, 'not an image');
+  assert.equal(zap.groups.get(id).picture, undefined);
+  assert.equal(await photo('nobody'), 1);
+  assert.match(said.at(-1), /no group/);
+  assert.equal(await photo('team'), 0);
+  const { format, width, height } = await sharp(zap.groups.get(id).picture).metadata();
+  assert.deepEqual([format, width, height], ['jpeg', 640, 640]);
+  // The invite link is shown, and is nowhere else.
+  const invite = (alias) => inviteLink({ dir, alias, say: (t) => said.push(t) });
+  assert.equal(await invite('nobody'), 1);
+  said.length = 0;
+  assert.equal(await invite('team'), 0);
+  assert.equal(said[0], 'https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv');
+  assert.ok(allFiles(dir).every((f) => !fs.readFileSync(f).includes('AbCdEfGh')));
+  assert.equal(zap.sent.length, 0);
+  zap.inviteCode = '../elsewhere';
+  assert.equal(await invite('team'), 1);
+  zap.notAdmin = true;
+  for (const run of [photo, invite]) { assert.equal(await run('team'), 1); assert.match(said.at(-1), /refused/); }
   assert.equal(await stop({ dir, say: () => {} }), 0);
   assert.equal(await running, 0);
   deleteDir(dir);

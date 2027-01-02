@@ -297,6 +297,8 @@ export class Service {
     await this.#attemptAsync('create_group', () => this.#createGroupIfAsked());
     await this.#attemptAsync('add_members', () => this.#addMembersIfAsked());
     await this.#attemptAsync('make_admin', () => this.#makeAdminIfAsked());
+    await this.#attemptAsync('group_picture', () => this.#askedOfGroup('group-picture', this.c.pictureSet, async (id, { picture }) => { await this.engine.setPicture(id, Buffer.from(picture, 'base64')); }));
+    await this.#attemptAsync('group_invite', () => this.#askedOfGroup('group-invite', this.c.groupInvite, async (id) => ({ link: await this.engine.inviteLink(id) })));
     if (!this.connected) {
       const opening = ['connecting', 'opening'].includes(this.connection.reason) && this.now() - this.started < 60_000;
       this.#attempt('queue', () => this.#markWaiting(opening ? 'connecting' : ['no_login', 'no_contacts'].includes(this.connection.reason) ? this.connection.reason : 'disconnected'));
@@ -517,6 +519,24 @@ export class Service {
       if (status !== '200') this.log('admin_refused', { status });
       answer({ result: status === '200' ? 'done' : 'refused' });
     } catch (e) {
+      answer({ error: errorCode(e) });
+    }
+  }
+
+  /** `npm run group-picture` and `npm run group-invite`: only for a group that is in `contacts.json`. The link goes only to the answer, never to the log. */
+  async #askedOfGroup(command, file, run) {
+    const request = path.join(this.c.commands, command);
+    if (!fs.existsSync(request) || !this.connected) return;
+    const asked = readJson(request, {}) ?? {};
+    fs.rmSync(request, { force: true });
+    const answer = (r) => writeJson(file, { at: this.now(), ...r });
+    const group = readList(this.c.contacts, this.account).conversations?.find((x) => x.alias === asked.alias && x.type === 'group');
+    if (!group) { answer({ error: 'group' }); return; }
+    try {
+      answer(await run(group.id, asked) ?? {});
+      this.log(command, { group: group.alias });
+    } catch (e) {
+      this.log(`${command}_failed`, { code: errorCode(e) });
       answer({ error: errorCode(e) });
     }
   }

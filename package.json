@@ -22,6 +22,8 @@
     "create-group": "node src/start.mjs courier --create-group",
     "add-members": "node src/start.mjs courier --add-members",
     "make-admin": "node src/start.mjs courier --make-admin",
+    "group-picture": "node src/start.mjs courier --group-picture",
+    "group-invite": "node src/start.mjs courier --group-invite",
     "stop": "node src/start.mjs courier --stop",
     "doctor": "node src/start.mjs courier --doctor",
     "update": "node src/update.mjs",
@@ -30,6 +32,7 @@
     "test:py": "node src/python.mjs tests/test_register.py && node src/python.mjs tests/test_client.py --with-courier"
   },
   "dependencies": {
-    "baileys": "7.3.1"
+    "baileys": "7.3.1",
+    "sharp": "0.35.6"
   }
 }

@@ -506,6 +506,25 @@ export class Engine {
     return String(r[0]?.status ?? 'no_answer');
   }
 
+  /** Changes the photo of a group, for everyone in it. `picture`: the bytes of a JPEG. */
+  setPicture(id, picture) { return this.#manage(() => this.socket.updateProfilePicture(id, picture)); }
+
+  /** The link that lets whoever has it into the group. It is the one already in use, not a new one. */
+  async inviteLink(id) {
+    const code = await this.#manage(() => this.socket.groupInviteCode(id));
+    if (!/^[\w-]{10,60}$/.test(code ?? '')) throw new EngineError('no_answer');
+    return `https://chat.whatsapp.com/${code}`;
+  }
+
+  /** What only some can do in a group: the server answers 401 or 403 to who is not an admin, or is not there. */
+  async #manage(ask) {
+    if (this.state.status !== 'connected') throw new EngineError('disconnected');
+    try { return await this.#withTimeout(ask()); } catch (e) {
+      if (e instanceof EngineError) throw e;
+      throw new EngineError([401, 403, 404].includes(e?.data) ? 'not_allowed' : Number.isInteger(e?.data) ? `refused_${e.data}` : 'no_answer');
+    }
+  }
+
   /** Numbers of a group's participants; null in place of whoever the server does not give the number for. */
   async participants(id) {
     if (this.state.status !== 'connected') throw new EngineError('disconnected');

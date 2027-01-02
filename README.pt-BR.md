@@ -101,6 +101,8 @@ primeiro comando quem acha é o seu terminal.
 | `npm run create-group -- <apelido> <projeto> "<nome>"` | cria um grupo só com você, já como admin, e o acrescenta a `contacts.json` |
 | `npm run add-members -- <apelido>` | põe no grupo quem está em `participants` e ainda não entrou |
 | `npm run make-admin -- <apelido> [pessoa]` | torna alguém admin do grupo; sem a pessoa, você |
+| `npm run group-picture -- <apelido> "<imagem>"` | troca a foto do grupo |
+| `npm run group-invite -- <apelido>` | mostra o link de convite do grupo; não o envia a ninguém |
 | `npm run courier -- <comando>` | notify, ask, send, speak, read, contas, conversas e estado pelo terminal |
 | `npm run register`, `npm run unregister` | põe e tira o carteiro dos agentes ([detalhes](docs/agents.md)) |
 | `npm run pair`, `npm run target` | troca o login; confirma um novo número de destino |

@@ -79,6 +79,8 @@ export class FakeWhatsapp {
         if (action === 'promote') g.participants.filter((p) => participants.includes(p.id)).forEach((p) => { p.admin = 'admin'; });
         return participants.map((jid) => ({ jid, status: server.inviteOnly ? '403' : '200' }));
       },
+      updateProfilePicture: async (id, picture) => { if (server.notAdmin) throw new Boom('not-authorized', { data: 401 }); server.groups.get(id).picture = picture; },
+      groupInviteCode: async () => { if (server.notAdmin) throw new Boom('not-authorized', { data: 401 }); return server.inviteCode ?? 'AbCdEfGhIjKlMnOpQrStUv'; },
       groupFetchAllParticipating: async () => Object.fromEntries(server.groups),
       updateMediaMessage: async (m) => m,
       sendMessage: async (jid, c, { messageId: id = 'r' } = {}) => {

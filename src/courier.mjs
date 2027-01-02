@@ -11,6 +11,8 @@
  *   node src/courier.mjs --create-group <alias> <project> <name>   creates a group with only the owner and adds it to contacts.json
  *   node src/courier.mjs --add-members <alias>   puts in the group whoever is in its participants, in contacts.json
  *   node src/courier.mjs --make-admin <group> <person>   makes someone in the group an admin; without the person, the owner
+ *   node src/courier.mjs --group-picture <group> <image>   changes the photo of the group
+ *   node src/courier.mjs --group-invite <group>   shows the link that lets people into the group; it is sent to nobody
  *   node src/courier.mjs --use <account>   chooses the account that notices without a target go through; without a name, shows the accounts
  *   node src/courier.mjs --auto       used by clients when they find the courier stopped
  *   node src/courier.mjs --install [--pair]   used by `npm run setup`: starts, saves the target and, with --pair, asks for the code
@@ -26,6 +28,7 @@ import { Hub } from './hub.mjs';
 import { notify } from './notify.mjs';
 import { takeLock, runningOwner } from './lock.mjs';
 import { locale, localeFor } from './locales.mjs';
+import { groupPicture } from './package.mjs';
 
 /**
  * Starts the courier. Tests pass the folder, a fake `package` and the options of the Telegram channel, so nothing uses the network. With `codeInFile`, the connection code also goes
@@ -45,8 +48,8 @@ export async function start({ dir, account = MAIN_ACCOUNT, package: pkg, telegra
   if (!auto) fs.rmSync(c.stopped, { force: true });
   const accounts = [...new Set([MAIN_ACCOUNT, account, ...accountsOf(c).map((a) => a.alias)])].map((alias) => accountPaths(c, alias));
   for (const a of accounts) {
-    for (const n of ['stop', 'doctor', 'groups', 'create-group', 'add-members', 'make-admin']) fs.rmSync(path.join(a.commands, n), { force: true });
-    fs.rmSync(a.code, { force: true });
+    for (const n of ['stop', 'doctor', 'groups', 'create-group', 'add-members', 'make-admin', 'group-picture', 'group-invite']) fs.rmSync(path.join(a.commands, n), { force: true });
+    for (const file of [a.code, a.groupInvite]) fs.rmSync(file, { force: true });
   }
   const { code } = accountPaths(c, account);
   log('started', { auto });
@@ -240,6 +243,35 @@ export async function makeAdmin({ dir, alias, person, say = console.log } = {}) 
   return d.result === 'done' ? 0 : 1;
 }
 
+/** Changes the photo of a group. The image is opened and cut here, so a bad file is told before anything is asked of WhatsApp. */
+export async function setPicture({ dir, alias, file, say = console.log } = {}) {
+  const c = accountOfGroup(dir, alias, say);
+  if (!c) return 1;
+  const P = localeFor(readJson(c.config)).courier.groupPicture;
+  let picture;
+  // `npm run` changes the folder: a relative path is from where the person typed it.
+  try { picture = await groupPicture(path.resolve(process.env.INIT_CWD ?? '.', file)); } catch { say(P.badImage); return 2; }
+  const d = await request(c, 'group-picture', c.pictureSet, JSON.stringify({ alias, picture: picture.toString('base64') }));
+  if (!d) return 2;
+  fs.rmSync(c.pictureSet, { force: true });
+  say(d.error ? P.errors[d.error] ?? P.notConfirmed(d.error) : P.done);
+  return d.error ? 1 : 0;
+}
+
+/** Shows the link that lets people into a group. It is not sent: who gets it is for the owner to decide, each time. */
+export async function inviteLink({ dir, alias, say = console.log } = {}) {
+  const c = accountOfGroup(dir, alias, say);
+  if (!c) return 1;
+  const d = await request(c, 'group-invite', c.groupInvite, JSON.stringify({ alias }));
+  if (!d) return 2;
+  fs.rmSync(c.groupInvite, { force: true });
+  const I = localeFor(readJson(c.config)).courier.groupInvite;
+  if (d.error) { say(I.errors[d.error] ?? I.notConfirmed(d.error)); return 1; }
+  say(d.link);
+  say(I.careful);
+  return 0;
+}
+
 /** Reads standard input without hanging: in the terminal, or if nothing arrives in 2 seconds, returns empty. */
 export async function readStdin(maxLength = 200) {
   if (process.stdin.isTTY) return '';
@@ -314,6 +346,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (g >= 0) process.exitCode = await createGroup({ dir, account, alias: args[g + 1], project: args[g + 2], name: args[g + 3] });
   else if (args.includes('--add-members')) process.exitCode = await addMembers({ dir, alias: args[args.indexOf('--add-members') + 1] });
   else if (args.includes('--make-admin')) process.exitCode = await makeAdmin({ dir, alias: args[args.indexOf('--make-admin') + 1], person: args[args.indexOf('--make-admin') + 2] });
+  else if (args.includes('--group-picture')) process.exitCode = await setPicture({ dir, alias: args[args.indexOf('--group-picture') + 1], file: args[args.indexOf('--group-picture') + 2] ?? '' });
+  else if (args.includes('--group-invite')) process.exitCode = await inviteLink({ dir, alias: args[args.indexOf('--group-invite') + 1] });
   else if (args.includes('--install')) process.exitCode = await start({ dir, account, pair: args.includes('--pair'), saveTarget: true, codeInFile: true });
   else if (command) process.exitCode = await command[1]({ dir, account });
   else if (args.includes('--use')) process.exitCode = use({ dir, account: args[args.indexOf('--use') + 1] });

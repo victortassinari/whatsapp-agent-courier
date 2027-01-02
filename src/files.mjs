@@ -56,6 +56,9 @@ export function paths(dir = defaultDir()) {
     membersAdded: path.join(dir, 'members-added.json'),
     // The answer to `npm run make-admin`, deleted as soon as it is read.
     adminMade: path.join(dir, 'admin-made.json'),
+    // The answers to `npm run group-picture` and `npm run group-invite`, deleted as soon as they are read: the second has a link that lets anybody in.
+    pictureSet: path.join(dir, 'picture-set.json'),
+    groupInvite: path.join(dir, 'group-invite.json'),
     // Where each of the last messages delivered came from, by its id, so an answer can quote it. Addresses only, never the text.
     quotes: path.join(dir, 'quotes.json'),
     // What people who are not registered wrote, apart from `replies/`, so only `listen --account` sees it. It only exists if some account takes guests.
@@ -95,7 +98,8 @@ export function accountPaths(c, alias) {
     session: path.join(dir, 'session'), incoming: path.join(dir, 'incoming'), transcribe: path.join(dir, 'transcribe'), commands: path.join(dir, 'commands'),
     counter: path.join(dir, 'counter.json'), pairing: path.join(dir, 'pairing.json'), seen: path.join(dir, 'seen.json'), code: path.join(dir, 'code.json'),
     groups: path.join(dir, 'groups.json'), groupCreated: path.join(dir, 'group-created.json'), membersAdded: path.join(dir, 'members-added.json'),
-    adminMade: path.join(dir, 'admin-made.json'), diagnosis: path.join(dir, 'diagnosis.json'), quotes: path.join(dir, 'quotes.json'), guests: path.join(dir, 'guests.json'),
+    adminMade: path.join(dir, 'admin-made.json'), pictureSet: path.join(dir, 'picture-set.json'), groupInvite: path.join(dir, 'group-invite.json'),
+    diagnosis: path.join(dir, 'diagnosis.json'), quotes: path.join(dir, 'quotes.json'), guests: path.join(dir, 'guests.json'),
     // The Telegram bot token, which is the whole login of that account. Only the setup writes it, and only the courier reads it.
     bot: path.join(dir, 'session', 'bot.json'),
     // The one-time code somebody has to send to the bot, and how it ended.
