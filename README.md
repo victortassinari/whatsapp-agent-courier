@@ -2,7 +2,7 @@
 
 [Português](README.pt-BR.md)
 
-Your coding agents message you on WhatsApp or [Telegram](docs/telegram.md) when they finish or get stuck, and they read your reply. It works with Claude Code, Codex, opencode, Grok,
+Your coding agents message you on WhatsApp or [Telegram](docs/telegram.md) (or [Teams](docs/teams.md), new) when they finish or get stuck, and they read your reply. It works with Claude Code, Codex, opencode, Grok,
 Antigravity and Qwen Code, on Windows, Linux and WSL. It runs on your computer, with no third-party server in the middle, except for
 [voice replies](docs/voice.md), which start turned off. It is written to run on macOS too, but it has not been tested there yet.
 
@@ -27,7 +27,7 @@ The agent receives "B, and remind me on Monday", with proof that you wrote it, a
 - receive prints, videos and PDFs, and send photos, documents and audio;
 - get [spoken answers](docs/voice.md), as voice messages, if you add an ElevenLabs key;
 - put the courier in a group, with one permission per person;
-- answer with [buttons](docs/telegram.md#buttons), on Telegram;
+- answer with [buttons](docs/telegram.md#buttons), on Telegram and Teams;
 - use WhatsApp, Telegram or both, with [more than one account](docs/telegram.md#more-than-one-account);
 - hear through one account that [the other lost its connection](docs/telegram.md#when-an-account-loses-its-connection);
 - let [Agent Tray](https://github.com/victortassinari/agent-tray) wake the right agent for each conversation, so that nobody has to keep a session
@@ -53,6 +53,9 @@ it understood each number and saves only after you confirm. A wrong number would
 
 **Telegram**, alone or besides WhatsApp: `npm run telegram`. You create a bot with @BotFather, paste its token (it does not show on the screen) and open a
 link on your phone. See [docs/telegram.md](docs/telegram.md).
+
+**Microsoft Teams**: `npm run teams`. You log in with your work account in the browser, and it registers a new bot in the organization you confirm. It was not
+tested with a real bot yet. See [docs/teams.md](docs/teams.md).
 
 **Why a second number?** A message to yourself does not ring the phone. The courier would have access to all your conversations. And if WhatsApp
 restricts an account, let it not be yours.
@@ -94,6 +97,7 @@ the first command is found by your terminal.
 | --- | --- |
 | `npm run setup` | guided install; also checks what is missing |
 | `npm run telegram` | sets up a Telegram bot, and registers groups and people there ([how](docs/telegram.md)) |
+| `npm run teams` | registers a Microsoft Teams bot, and groups and people there ([how](docs/teams.md)) |
 | `npm run use -- [account]` | chooses the account the notices go through; without a name, shows the accounts |
 | `npm run doctor` | says if login, target and conversations are right, without sending anything |
 | `npm run start`, `npm run stop` | runs in this terminal; stops, and the agents do not restart it by themselves |
@@ -141,7 +145,7 @@ WhatsApp or Telegram server confirms it took the message.
 ## Safety and privacy
 
 - **Who sends is the number, not the text.** Each message reaches the agent with an `authority` field, computed from the number the WhatsApp server
-  reports or, on Telegram, from the numeric user id, never from the @username or the name. Writing "I am the owner" changes nothing. A forwarded message, or one from an author with no proof, arrives as information, not as a request.
+  reports or, on Telegram, from the numeric user id (on Teams, the Entra id), never from the @username, the e-mail or the name. Writing "I am the owner" changes nothing. A forwarded message, or one from an author with no proof, arrives as information, not as a request.
 - **Only people on the list.** A message from a conversation that is not in `contacts.json` is dropped without being written, unless you turn
   on [guests](docs/telegram.md#guests-people-who-are-not-registered), which start off. In a group on the list, a
   message from someone unregistered arrives as "unknown". Each person has one permission: `read` (the default) or `execute`.
@@ -191,7 +195,7 @@ They count for each account apart, and change in `config.json`, in the data fold
 1. `npm run unregister` (on WSL, also `python3 client/register.py --undo`)
 2. `npm run stop`
 3. On the second phone: WhatsApp > Linked devices > tap the device > Disconnect
-4. On Telegram: @BotFather > /mybots > choose the bot > Delete Bot
+4. On Telegram: @BotFather > /mybots > choose the bot > Delete Bot. On Teams: dev.teams.microsoft.com > Apps > the bot > Delete
 5. Delete the data folder (`~/.whatsapp-agent-courier`) and this folder. The data folder has the logins, the numbers and the received files
 6. If you used voice replies, delete the key in ElevenLabs
 

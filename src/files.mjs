@@ -91,7 +91,7 @@ export function paths(dir = defaultDir()) {
  * in `accounts/<alias>/`. The queue, the receipts, the replies and the settings are the same for all.
  */
 export function accountPaths(c, alias) {
-  if (alias === MAIN) return { ...c, bot: path.join(c.session, 'bot.json'), link: path.join(c.dir, 'link.json'), linked: path.join(c.dir, 'linked.json') };
+  if (alias === MAIN) return { ...c, bot: path.join(c.session, 'bot.json'), teams: path.join(c.session, 'teams.json'), link: path.join(c.dir, 'link.json'), linked: path.join(c.dir, 'linked.json') };
   if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(alias)) throw new Error('invalid account alias'); // it becomes a folder name
   const dir = path.join(c.dir, 'accounts', alias);
   const own = {
@@ -102,6 +102,8 @@ export function accountPaths(c, alias) {
     diagnosis: path.join(dir, 'diagnosis.json'), quotes: path.join(dir, 'quotes.json'), guests: path.join(dir, 'guests.json'),
     // The Telegram bot token, which is the whole login of that account. Only the setup writes it, and only the courier reads it.
     bot: path.join(dir, 'session', 'bot.json'),
+    // The login of the Teams bot, with its secret. The same goes for it.
+    teams: path.join(dir, 'session', 'teams.json'),
     // The one-time code somebody has to send to the bot, and how it ended.
     link: path.join(dir, 'link.json'), linked: path.join(dir, 'linked.json'),
   };

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { sendingKind, checkCopy, checkDigest, isVoice, keepReceived, mimeOf } from './attachments.mjs';
 import { DAMAGED, writeJson, readWithStatus, readJson, readOrFail, cleanOld, listJson } from './files.mjs';
 import {
-  DEFAULT_OWNER, MAIN_ACCOUNT, checkNewGroup, isGuest, moveGroup, numberDigest, readList, sameNumber, saveAccount, saveConversation, saveNewGroup, saveParticipant,
+  idForFile, DEFAULT_OWNER, MAIN_ACCOUNT, checkNewGroup, isGuest, moveGroup, numberDigest, readList, sameNumber, saveAccount, saveConversation, saveNewGroup, saveParticipant,
 } from './contacts.mjs';
 import { EngineError } from './engine.mjs';
 import { cleanRequest, contactRefusal, answerOf } from './outreach.mjs';
@@ -154,6 +154,7 @@ export class Service {
       confirm: (id, signal, realId) => this.#attempt('confirmation', () => this.#confirmed(id, signal, realId)),
       moved: (from, to) => this.#attempt('group_moved', () => this.#groupMoved(from, to)),
       changed: () => this.wake?.(),
+      warn: (what, n) => this.#attempt('warning', () => this.tellOwner(this.#L().service.warnings[what](n), { project: this.engine.network, account: this.account })),
       ignore: (jid) => !this.conversations.some((x) => x.id === jid),
     });
   }
@@ -197,7 +198,7 @@ export class Service {
   /** The texts of the configured language. */
   #L() {
     const L = localeFor(this.config);
-    return this.engine.network === 'telegram' ? { ...L, service: { ...L.service, ...L.telegram.service } } : L;
+    return L[this.engine.network]?.service ? { ...L, service: { ...L.service, ...L[this.engine.network].service } } : L;
   }
 
   /** The receipts of this account. */
@@ -717,6 +718,8 @@ export class Service {
   #beyondNetwork(item) {
     const { limits } = this.engine;
     if (!limits) return null;
+    const refused = this.engine.refuses?.({ kind: item.type === 'voice' ? 'audio' : sendingKind(item.file.name, item.file.asDocument), mime: mimeOf(item.file.name) }, this.#conv(item.to)?.type === 'group');
+    if (refused) return refused;
     if (item.file.size > limits.upload) return 'file_too_large_for_bot';
     return item.type === 'file' && buildMessage(isOutside(this.#conv(item.to)) ? { ...item, plain: true } : item, 99, true, this.#L()).length > limits.caption ? 'caption_too_long' : null;
   }
@@ -804,7 +807,7 @@ export class Service {
       const { name, asDocument } = item.file ?? {};
       const signal = isSpeech ? await this.engine.sendVoice(target, this.#copyOf(item), messageId, quote) : item.file
         ? await this.engine.sendFile(target, { path: this.#copyOf(item), kind: sendingKind(name, asDocument), name, mime: mimeOf(name), caption: text, mentions }, messageId, quote)
-        : await this.engine.sendText(target, text, messageId, mentions, quote, item.buttons); // only Telegram has buttons: the text is enough without them
+        : await this.engine.sendText(target, text, messageId, mentions, quote, item.buttons); // WhatsApp has no buttons: the text is enough without them
       this.problem = null;
       this.#confirmed(messageId, signal);
     } catch (e) {
@@ -913,17 +916,18 @@ export class Service {
     let refused = null;
     if (inGroup !== (link.kind === 'group')) refused = 'wrong_place';
     else if (!who || (inGroup && who !== this.contacts?.notifyTo)) refused = 'not_owner';
-    else if (link.kind === 'owner') { if (!saveAccount(file, this.account, { owner_id: Number(who) })) refused = 'contacts'; } else if (link.kind === 'group') {
-      const name = String(msg.chat.title ?? '').trim().slice(0, 100) || link.alias;
+    else if (link.kind === 'owner') { if (!saveAccount(file, this.account, { owner_id: idForFile(this.engine.network, who) })) refused = 'contacts'; } else if (link.kind === 'group') {
+      const name = String(this.engine.groupName(msg) ?? '').trim().slice(0, 100) || link.alias;
       if (this.conversations.some((x) => x.id === key.remoteJid)) refused = 'group_taken';
       else if (!saveNewGroup(file, { alias: link.alias, name, project: link.project, id: key.remoteJid }, this.account)) refused = 'contacts';
     } else {
-      const person = { user_id: Number(who), permission: link.permission };
+      const person = { user_id: idForFile(this.engine.network, who), permission: link.permission };
       if (who === this.contacts?.notifyTo) refused = 'is_owner';
       else if (link.group ? saveParticipant(file, link.group, { alias: link.alias, ...person }) : saveConversation(file, link.alias, { account: this.account, type: 'person', ...person, project: link.project })) refused = 'contacts';
     }
     fs.rmSync(this.c.link, { force: true });
     this.#readContacts();
+    if (!refused) this.engine.keep?.(key, msg);
     if (!refused && link.kind === 'owner') this.#savePairing(who);
     writeJson(this.c.linked, { at: this.now(), code: link.code, refused });
     this.log('linked', { kind: link.kind, refused: refused ?? '' });
@@ -1011,7 +1015,7 @@ export class Service {
     }
     if (doubt) return undefined;
     // Nobody from the list. Until the owner is known, it may be them.
-    if (!this.pairing || !this.guests.limits || !(this.engine.network === 'telegram' || /^[1-9]\d{7,14}$/.test(number))) return null;
+    if (!this.pairing || !this.guests.limits || !(this.engine.network !== 'whatsapp' || /^[1-9]\d{7,14}$/.test(number))) return null;
     x.guest = number;
     return this.guests.aliasOf(number);
   }
@@ -1055,11 +1059,11 @@ export class Service {
   }
 
   /**
-   * On Telegram a send that got no answer never gets one later, as on WhatsApp: the owner is told, on the phone, that a message may be missing.
+   * With a bot a send that got no answer never gets one later, as on WhatsApp: the owner is told, on the phone, that a message may be missing.
    * It is not sent again, because it may have arrived. Not about this same notice, or it would never end.
    */
   #tellUnconfirmed(item) {
-    if (this.engine.network !== 'telegram' || (item.agent === 'Courier' && item.project === 'unconfirmed')) return;
+    if (this.engine.network === 'whatsapp' || (item.agent === 'Courier' && item.project === 'unconfirmed')) return;
     this.tellOwner(this.#L().service.unconfirmed({ agent: item.agent, project: item.project, tag: item.tag, to: item.to }),
       { project: 'unconfirmed', account: this.account, ...(item.urgent || item.now ? { now: true } : {}) });
   }
@@ -1243,7 +1247,8 @@ export class Service {
     const people = fromOwner ? [{ alias: this.owner, role: 'owner', permission: 'execute', number: this.contacts.notifyTo }]
       : conv.type === 'person' ? [{ ...conv.participants[0], number: conv.number }] : conv.participants;
     const who = people.find((p) => this.addresses.matches(number, p.number)) ?? null;
-    if (!who) {
+    if (who) this.engine.keep?.(x.key, msg);
+    else {
       const doubt = number ? people.some((p) => this.addresses.matches(number, p.number) === null) : this.#needsChecking();
       if (doubt && (!this.connected || age < OPEN_TIMEOUT)) return false;
       if ((number || maybeOwner) && !inGroup) return this.#done(name); // the number left contacts.json
@@ -1289,6 +1294,7 @@ export class Service {
     const number = await this.engine.authorNumber(x.key);
     if (!number && waiting) return false;
     if (number !== guest.number) return this.#done(name);
+    this.engine.keep?.(x.key, msg);
     const text = await replaceMentions(m.text, m.mentions, (jid, digits) => this.#mentionAlias(x.key.remoteJid, jid, digits, []));
     this.lastReply = Math.max(this.now(), (this.lastReply ?? 0) + 1);
     const next = `${this.lastReply}-${id}`;

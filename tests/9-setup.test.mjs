@@ -57,7 +57,7 @@ test('old Node: the entry warns before opening anything it does not have', async
   assert.deepEqual(imports('node-version.mjs'), []);
   // The npm commands and the Windows shortcut go through it.
   const { scripts } = readJson(path.join(ROOT, 'package.json'));
-  for (const s of ['setup', 'start', 'target', 'pair', 'groups', 'create-group', 'add-members', 'make-admin', 'group-picture', 'group-invite', 'stop', 'doctor']) assert.match(scripts[s], /^node src\/start\.mjs /, s);
+  for (const s of ['setup', 'start', 'target', 'pair', 'groups', 'create-group', 'add-members', 'make-admin', 'group-picture', 'group-invite', 'teams', 'stop', 'doctor']) assert.match(scripts[s], /^node src\/start\.mjs /, s);
   assert.match(fs.readFileSync(path.join(ROOT, 'Start courier.cmd'), 'utf8'), /start\.mjs courier/);
   // The assistant also opens the courier through it.
   assert.match(fs.readFileSync(path.join(ROOT, 'src', 'setup.mjs'), 'utf8'), /'start\.mjs'\), 'courier'\]/);

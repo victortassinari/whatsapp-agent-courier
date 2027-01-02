@@ -13,7 +13,7 @@
  *   npm run setup -- --step groups         shows the groups the second number is in
  *   npm run setup -- --step conversation   registers a group or a person: JSON on standard input
  *
- * The steps numbers, connect, wait and test take `--account <alias>`, for one more WhatsApp account. Telegram has its own: `npm run telegram`.
+ * The steps numbers, connect, wait and test take `--account <alias>`, for one more WhatsApp account. Telegram and Teams have their own: `npm run telegram` and `npm run teams`.
  *
  * A number is never accepted as an argument, which appears in the process list, and is shown only when the person has to
  * confirm it before it is saved. Exit 0: done. 1: not done yet. 2: something missing.
@@ -40,7 +40,7 @@ function nextOf(L, kind) {
   if (kind === 'numbers') return n.numbers(stepCommand('numbers'), CONFIRM);
   if (kind === 'connect') return n.connect(stepCommand('connect'));
   if (kind === 'wait') return n.wait(stepCommand('wait'));
-  if (kind === 'telegram') return 'npm run telegram';
+  if (['telegram', 'teams'].includes(kind)) return `npm run ${kind}`;
   return n[kind];
 }
 
@@ -78,7 +78,7 @@ export function setupStatus(c, { python = findPython(), account = MAIN_ACCOUNT }
   const connected = e?.connection?.status === 'connected';
   const target = fs.existsSync(own.pairing);
   const ready = connected && target && !['target_changed', 'wrong_account', 'number_not_on_whatsapp'].includes(e.problem);
-  const missing = !isNodeOk() ? 'node' : !python ? 'python' : without ? (others.every((a) => a.connected && a.linked) ? null : 'telegram') : !numbers ? 'numbers' : fs.existsSync(own.code) && e ? 'wait' : !ready ? 'connect' : null;
+  const missing = !isNodeOk() ? 'node' : !python ? 'python' : without ? (others.find((a) => !a.connected || !a.linked)?.network ?? null) : !numbers ? 'numbers' : fs.existsSync(own.code) && e ? 'wait' : !ready ? 'connect' : null;
   return { others, without, node: isNodeOk(), python: python?.version ?? null, numbers, running: !!e, connected, target, problem: e?.problem ?? null, owner: list.owner ?? null, conversations: list.conversations?.map((x) => x.alias) ?? [], listErrors: list.errors ?? [], missing };
 }
 
@@ -288,7 +288,8 @@ export function register(c, conversation) {
   const E = L.setup.conversation.errors;
   const accounts = readAccounts(c.contacts).accounts ?? [];
   // On Telegram a person is an id, which only a message from them gives: it is not something to type.
-  if (accounts.find((a) => a.alias === conversation.account)?.network === 'telegram') return E.telegram;
+  const { network } = accounts.find((a) => a.alias === conversation.account) ?? {};
+  if (['telegram', 'teams'].includes(network)) return E[network];
   const people = conversation.type === 'group' && Array.isArray(conversation.participants) ? conversation.participants : [conversation];
   if (['person', 'group'].includes(conversation.type) && people.some((p) => (conversation.type === 'person' || p) && !cleanNumber(p.number))) return E.phone;
   const result = saveConversation(c.contacts, conversation.alias, tidyConversation(c, conversation));

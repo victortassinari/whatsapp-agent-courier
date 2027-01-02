@@ -15,3 +15,14 @@ export async function groupPicture(file) {
   const { default: sharp } = await import('sharp');
   return sharp(file).rotate().resize(640, 640).flatten({ background: '#ffffff' }).jpeg({ quality: 90 }).toBuffer();
 }
+
+/** A picture small enough to go inside a message of Teams, as JPEG. */
+export async function smallPicture(file) {
+  const { default: sharp } = await import('sharp');
+  let data;
+  for (const [side, quality] of [[1024, 80], [1024, 60], [800, 60], [640, 50]]) {
+    data = await sharp(file).rotate().resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality }).toBuffer();
+    if (data.length <= 180_000) break;
+  }
+  return data;
+}

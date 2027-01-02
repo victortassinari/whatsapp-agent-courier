@@ -2,7 +2,7 @@
  * Which number sends and which number receives. The only source is `contacts.json`, in the data folder:
  *   { "notify_to": "+<country><number>", "send_from": "+<country><number>", "owner_alias": "rita" }
  * More accounts, and Telegram, go in `accounts` (see `accountsIn`). In the rest of the courier, "number" is whatever identifies a person on
- * the account's network: on Telegram, the user id.
+ * the account's network: on Telegram, the user id; on Teams, the id of Microsoft Entra.
  * A number never goes to the log, the state, a receipt, a command argument or the repository.
  */
 import { createHash } from 'node:crypto';
@@ -46,6 +46,9 @@ export const MAIN_ACCOUNT = 'whatsapp';
 /** A Telegram user id, as text; null for anything else. It is the number the server gives, never the @username, which can change hands. */
 export const cleanUserId = (raw) => (['string', 'number'].includes(typeof raw) && /^[1-9]\d{0,15}$/.test(String(raw)) ? String(raw) : null);
 
+/** The id that Microsoft Entra gives a person, which never changes; null for anything else. Never the e-mail, which can change hands. */
+export const cleanEntraId = (raw) => (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(raw ?? '') ? String(raw).toLowerCase() : null);
+
 /** An alias the courier makes for a guest. Nobody registered may have one. */
 export const isGuest = (alias) => typeof alias === 'string' && /^guest-[0-9a-f]{12}$/.test(alias);
 
@@ -69,7 +72,12 @@ export const sameNumber = (a, b) => { const short = (x) => x?.replace(/^(55\d{2}
 const NETWORKS = {
   whatsapp: { field: 'number', clean: cleanNumber, same: sameNumber, group: /^[\d-]{5,40}@g\.us$/, hint: 'it needs + and the country code', find: 'npm run groups' },
   telegram: { field: 'user_id', clean: cleanUserId, same: (a, b) => !!a && a === b, group: /^-\d{1,16}$/, hint: 'link it with npm run telegram', find: 'npm run telegram' },
+  teams: { field: 'user_id', clean: cleanEntraId, same: (a, b) => !!a && a === b, group: /^19:[^\s;/]{5,200}@(?:thread\.(?:v2|tacv2|skype)|unq\.gbl\.spaces)$/i, hint: 'link it with npm run teams', find: 'npm run teams' },
 };
+/** Networks where a bot speaks: the owner is an `owner_id`, which only a message from them gives. */
+const BOTS = ['telegram', 'teams'];
+/** How the id of a person goes into the file. */
+export const idForFile = (network, id) => (network === 'telegram' ? Number(id) : id);
 
 /**
  * The accounts in the file: the main one, from the numbers at the top, and those in `accounts`, by alias:
@@ -86,10 +94,10 @@ function accountsIn(c) {
   for (const [alias, x] of Object.entries(isObject(c.accounts) ? c.accounts : {})) {
     const error = (reason) => errors.push({ alias: isAlias(alias) ? `(account ${alias})` : '(invalid account alias)', reason });
     if (!isAlias(alias) || isGuest(alias) || [MAIN_ACCOUNT, DEFAULT_OWNER, ownerAlias(c)].includes(alias)) { error('alias'); continue; }
-    if (x?.type === 'telegram') {
-      const owner = cleanUserId(x.owner_id);
+    if (BOTS.includes(x?.type)) {
+      const owner = NETWORKS[x.type].clean(x.owner_id);
       if (x.owner_id !== undefined && !owner) { error('owner_id'); continue; }
-      accounts.push({ alias, network: 'telegram', contacts: { notifyTo: owner, sendFrom: null }, guests: guestsOf(x) });
+      accounts.push({ alias, network: x.type, contacts: { notifyTo: owner, sendFrom: null }, guests: guestsOf(x) });
     } else if (x?.type === 'whatsapp') {
       const contacts = { notifyTo: cleanNumber(x.notify_to ?? c.notify_to), sendFrom: cleanNumber(x.send_from) };
       if (!contacts.notifyTo || !contacts.sendFrom || sameNumber(contacts.notifyTo, contacts.sendFrom)) { error('send_from or notify_to'); continue; }
@@ -135,7 +143,7 @@ export function readContacts(file, account = MAIN_ACCOUNT) {
   const c = readOrFail(file);
   if (account === MAIN_ACCOUNT) return numbersOf(c);
   const x = c?.accounts?.[account];
-  return x?.type === 'telegram' ? { notifyTo: cleanUserId(x.owner_id), sendFrom: null } : numbersOf({ notify_to: x?.notify_to ?? c?.notify_to, send_from: x?.send_from });
+  return BOTS.includes(x?.type) ? { notifyTo: NETWORKS[x.type].clean(x.owner_id), sendFrom: null } : numbersOf({ notify_to: x?.notify_to ?? c?.notify_to, send_from: x?.send_from });
 }
 
 /**
@@ -174,7 +182,7 @@ const permissionOf = (p) => (p === 'execute' ? 'execute' : 'read');
  *   "conversations": { "team": { "type": "group", "id": "1203...@g.us", "project": "my-project", "participants": [
  *     { "alias": "rita", "number": "+...", "role": "owner" }, { "alias": "ana", "number": "+...", "permission": "read" } ] },
  *     "bia": { "type": "person", "number": "+...", "project": "my-project", "permission": "read" } }
- * On Telegram, `account` says which one it is, and `user_id` takes the place of `number`. A group is found by its `id`, which never changes and
+ * On Telegram and Teams, `account` says which one it is, and `user_id` takes the place of `number`. A group is found by its `id`, which never changes and
  * nobody chooses; `npm run groups` shows them. The owner role only counts for the owner's own number.
  */
 export function conversationsOf(c, account = { alias: MAIN_ACCOUNT, network: 'whatsapp', contacts: numbersOf(c), primary: true }, accounts = [account]) {
@@ -296,7 +304,7 @@ export function saveNewGroup(file, { alias, name, project, id }, account = MAIN_
   if (checkNewGroup(file, { alias, name, project }, account)) return false;
   const c = readWithStatus(file, 20).data;
   const { network, contacts } = readAll(c).accounts.find((a) => a.alias === account);
-  const number = network === 'telegram' ? { user_id: Number(contacts.notifyTo) } : { number: account === MAIN_ACCOUNT ? c.notify_to : numberForFile(contacts.notifyTo) };
+  const number = BOTS.includes(network) ? { user_id: idForFile(network, contacts.notifyTo) } : { number: account === MAIN_ACCOUNT ? c.notify_to : numberForFile(contacts.notifyTo) };
   const participants = [{ alias: ownerAlias(c), ...number, role: 'owner' }];
   return saveConversation(file, alias, { ...(account === MAIN_ACCOUNT ? {} : { account }), type: 'group', name, id, project, participants }) === null;
 }

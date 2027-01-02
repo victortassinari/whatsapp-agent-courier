@@ -9,16 +9,17 @@ import { Engine } from './engine.mjs';
 import { accountPaths, readJson, writeJson } from './files.mjs';
 import { readConfig } from './rules.mjs';
 import { Service, readReceipts } from './service.mjs';
+import { Teams } from './teamschannel.mjs';
 import { Telegram } from './telegram.mjs';
 
 export class Hub {
   /**
-   * @param {{ c: object, log: Function, notify: Function, say?: Function, package?: object, telegram?: object, step?: number, account?: string,
+   * @param {{ c: object, log: Function, notify: Function, say?: Function, package?: object, telegram?: object, teams?: object, step?: number, account?: string,
    *   pair?: boolean, saveTarget?: boolean, onCode?: Function, backup?: object }} o
-   * `package`, `telegram` (options of the channel) and `backup` (times of the notice) are replaced in tests. `pair`, `saveTarget` and `onCode` are for `account` only.
+   * `package`, `telegram` and `teams` (options of the channels) and `backup` (times of the notice) are replaced in tests. `pair`, `saveTarget` and `onCode` are for `account` only.
    */
-  constructor({ c, log, notify, say = console.log, package: pkg, telegram = {}, step = 1500, account = MAIN_ACCOUNT, onCode = null, backup = {}, ...asked }) {
-    Object.assign(this, { c, log, notify, say, package: pkg, telegram, step, account, onCode, asked });
+  constructor({ c, log, notify, say = console.log, package: pkg, telegram = {}, teams = {}, step = 1500, account = MAIN_ACCOUNT, onCode = null, backup = {}, ...asked }) {
+    Object.assign(this, { c, log, notify, say, package: pkg, telegram, teams, step, account, onCode, asked });
     this.running = new Map(); // alias -> { service, done, network }
     this.listed = []; // aliases of the file: one that is still starting, or down for a moment, keeps what is in the queue for it
     this.shared = { receipts: readReceipts(c), live: () => [...new Set([...this.listed, ...this.running.keys()])] };
@@ -58,7 +59,8 @@ export class Hub {
     // With more than one account, whoever reads needs to know which one is speaking.
     const named = (text) => (this.running.size > 1 ? `[${alias}] ${text}` : text);
     const log = (event, fields = {}) => this.log(event, alias === MAIN_ACCOUNT ? fields : { account: alias, ...fields });
-    const engine = network === 'telegram' ? new Telegram({ file: c.bot, log, ...this.telegram }) : new Engine({ dir: c.session, log, package: this.package });
+    const engine = network === 'telegram' ? new Telegram({ file: c.bot, log, ...this.telegram }) : network === 'teams' ? new Teams({ file: c.teams, log, ...this.teams })
+      : new Engine({ dir: c.session, log, package: this.package });
     const asked = alias === this.account ? this.asked : {};
     if (alias === this.account) this.asked = {}; // only the first time
     const service = new Service({

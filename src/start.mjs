@@ -2,7 +2,7 @@
  * Entry point for the `npm run` commands: checks the Node version and only then opens the program. An old Node has no `node:sqlite` and would stop at the
  * import, with an error that does not say what to do. That is why only what any Node can open comes in at the top; the rest comes through `import()`.
  *
- * Usage: node src/start.mjs <courier|setup|telegram> [options]
+ * Usage: node src/start.mjs <courier|setup|telegram|teams> [options]
  */
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,11 +14,11 @@ export async function start([name, ...args], { version = process.versions.node, 
     console.error(`${NEEDS_NODE} The installed one is ${version}.`);
     return 2;
   }
-  if (!['courier', 'setup', 'telegram'].includes(name)) {
-    console.error('Usage: node src/start.mjs <courier|setup|telegram> [options]');
+  if (!['courier', 'setup', 'telegram', 'teams'].includes(name)) {
+    console.error('Usage: node src/start.mjs <courier|setup|telegram|teams> [options]');
     return 2;
   }
-  const file = { courier: 'courier', setup: 'setup', telegram: 'telegramsetup' }[name];
+  const file = { courier: 'courier', setup: 'setup', telegram: 'telegramsetup', teams: 'teamssetup' }[name];
   const program = path.join(path.dirname(fileURLToPath(import.meta.url)), `${file}.mjs`);
   process.argv = [process.argv[0], program, ...args];
   await open(pathToFileURL(program).href);
