@@ -5,12 +5,12 @@ agents and pass `--dir <path>` to the courier.
 
 ## Messages
 
-To set up Telegram, or one more account, see [Telegram, and more than one account](telegram.md).
+To set up Telegram, or one more account, see [Telegram, and more than one account](telegram.md); for Teams, [Microsoft Teams](teams.md).
 
 The answer to a question goes to the agent that asked it. With `--plain` (the `plain` field in `notify`) only the text goes, without the first line, ready
 to copy and paste; only in the owner's conversation. Quoting that message sends the answer to the agent that wrote it.
 
-With `--button "Label=reply"`, up to 8 times, a notice has [buttons on Telegram](telegram.md#buttons). WhatsApp has none, so the text must be enough by itself.
+With `--button "Label=reply"`, up to 8 times, a notice has [buttons on Telegram and Teams](telegram.md#buttons). WhatsApp has none, so the text must be enough by itself.
 
 To talk to an agent without it having asked anything, start with the project or agent name, 4 letters or more, without accents:
 
@@ -31,7 +31,7 @@ Each received message is one JSON line:
 | Field | What it is |
 | --- | --- |
 | `id` | goes in `--reply-to` |
-| `account`, `channel` | the alias of the account it came through, and `whatsapp` or `telegram` |
+| `account`, `channel` | the alias of the account it came through, and `whatsapp`, `telegram` or `teams` |
 | `label`, `label_verified` | only from a guest: the name they chose, never proven |
 | `authority` | `owner`, `execute`, `read`, `guest` or null. The only thing that says what the agent may do |
 | `note` | the limit explanation, for the agent |
@@ -133,7 +133,7 @@ shows it: it goes to nobody by itself, and is in no log.
 | `id` | the group's. The name, any participant can change it; `name` is only a reminder |
 | `project` | where the messages of the conversation go: the name of the folder the agent is in |
 | `number`, `notify_to`, `send_from` | with `+` and the country code, like `+55 11 90000-0000`. Without the `+` it is refused: the country is never guessed |
-| `account`, `accounts`, `owner_id`, `user_id` | for Telegram and other accounts: see [the example](telegram.md#more-than-one-account) |
+| `account`, `accounts`, `owner_id`, `user_id` | for Telegram, Teams and other accounts: see [the example](telegram.md#more-than-one-account) |
 | `role` | `owner` only counts for the number in `notify_to` |
 | `permission` | `execute` or `read`, or `contact` for [someone outside](#writing-to-someone-new). Without it, or written another way, it is `read` |
 
@@ -271,7 +271,7 @@ Create `config.json` in the data folder with only what you want to change. It ta
 
 ## Login
 
-This is about WhatsApp. On Telegram the login is the bot token: `npm run telegram` changes it.
+This is about WhatsApp. On Telegram the login is the bot token: `npm run telegram` changes it. On Teams it is the secret of the bot: `npm run teams -- --step renew`.
 
 It lives in `session/`, in a SQLite database, with a copy rebuilt every 15 minutes. If the database breaks, the copy is used on its own. An older login is
 never deleted: it stays beside it, under another name. A drop of the internet recovers on its own. The courier stops and notifies on the desktop when:
@@ -319,6 +319,8 @@ packages, checks the origin and the npm signatures, runs the tests, and rolls ba
 | `src/backup.mjs` | tells the owner, through another account, that one lost its connection |
 | `src/service.mjs` | the cycle of one account: queue, sending, and delivery of what arrives |
 | `src/telegram.mjs`, `telegramsetup.mjs` | what talks to Telegram, with the same functions as the WhatsApp one; its setup |
+| `src/teams.mjs`, `teamschannel.mjs`, `teamssetup.mjs` | the protocol of Teams; the channel, with the same functions as the others; its setup |
+| `src/linksteps.mjs` | what the setup of Telegram and of Teams have in common: the one-time codes |
 | `src/engine.mjs`, `package.mjs`, `session.mjs` | what talks to WhatsApp, and the login on disk |
 | `src/contacts.mjs`, `rules.mjs`, `secrets.mjs`, `attachments.mjs`, `locales.mjs` | numbers and permissions, limits, filters, files, and texts in `en` and `pt-BR` |
 | `src/migrate.mjs` | copies an old data folder to the new contract, without deleting the old one |
@@ -332,17 +334,20 @@ Everything lives in the data folder (`~/.whatsapp-agent-courier`). Outside Windo
 
 | Where | Has numbers? | Has text? | Until |
 | --- | --- | --- | --- |
-| `contacts.json` | yes, the ones you registered, and Telegram ids | no | you delete it |
+| `contacts.json` | yes, the ones you registered, and Telegram and Teams ids | no | you delete it |
 | `session/` | yes: the account, `numbers.json` with the registered numbers, and the codes and numbers that WhatsApp reports | no | you delete it |
 | `session/bot.json` | no: the bot token, on a Telegram account | no | you delete it, and revoke the token |
 | `session/first-bot.json` | no: the id of the first bot of a Telegram account, which is public, to tell its messages from those of a later one | no | you delete it |
+| `session/teams.json` | no: the login of the bot with its secret, on a Teams account | no | you delete it, and the bot |
+| `session/teams-places.json` | no: the Teams ids of who is registered, and where to write to them | no | you delete it |
+| `session/offers/` | no | the documents waiting for the person to accept them, on Teams | accepted, refused, or 24 hours |
 | `accounts/<alias>/` | each account besides the first WhatsApp, with the same files as here | as here | you delete it |
 | `quotes.json` | no: aliases and message ids; in a group, also the internal code or number of the author | no | the last 300 messages |
 | `contact-requests.json` | yes: who an agent asked to write to, and the first message | until you answer, or a day | until you answer; an expired one, at the next request |
 | `guest-replies/` | no: aliases, and the name each guest chose | yes, only with guests on | `keepDays` |
 | `guests.json` | yes, of the guests who wrote lately, and the secret behind the aliases | no | the numbers, about a day; the secret, you delete it |
 | `backup-notice.json` | no: aliases, and since when an account is out | no | the account leaves `contacts.json` |
-| `link.json`, `linked.json` | no: the one-time code of `npm run telegram` | no | the code is used, or 15 minutes |
+| `link.json`, `linked.json` | no: the one-time code of `npm run telegram` or `npm run teams` | no | the code is used, or 15 minutes |
 | `incoming/` | yes, the address of who wrote, and the profile name | yes | the message being delivered; usually, seconds |
 | `incoming/*.damaged` | may have | may have | `keepDays` (14 days) |
 | `replies/`, `transcribe/` | no: aliases. Only what the person typed in the text or put in a file name | yes | `keepDays`; the wait for transcription, until it ends |

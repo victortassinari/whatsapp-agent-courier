@@ -1,5 +1,5 @@
 /**
- * Microsoft Teams, in the making: what comes in and the text that goes out. Nothing in the courier starts it yet (see docs/teams.md).
+ * The protocol of Microsoft Teams: what comes in, and the requests of the bot. `teamschannel.mjs` is who makes an account of the courier of it.
  *
  * It uses socket mode: this computer opens the connection, so no address of it is exposed. The protocol is the public one, "Connect an agent to
  * Teams without an SDK", over the JSON protocol of SignalR, of which only what Teams uses is here. The secret of the bot, the tokens and the
@@ -59,18 +59,38 @@ export class TeamsBot {
   }
 
   /** Sends text, without any markup, to a conversation: `{ id, serviceUrl }`. Returns the id that Teams gave it. */
-  async sendText({ id, serviceUrl }, text, signal) {
+  async sendText(place, text, signal) { return this.send(place, { type: 'message', textFormat: 'plain', text }, signal); }
+
+  async send(place, activity, signal) { return (await jsonOf(await this.request(place, 'activities', { method: 'POST', body: activity, signal }))).id ?? null; }
+
+  /** One request about a conversation. Returns the answer, already accepted. */
+  async request({ id, serviceUrl }, what, { method = 'GET', body, signal } = {}) {
     if (!this.service.test(serviceUrl ?? '')) throw new EngineError('strange_address');
-    const answer = await ask(`${serviceUrl.replace(/\/+$/, '')}/v3/conversations/${encodeURIComponent(id)}/activities`, {
-      method: 'POST', signal, headers: { authorization: `Bearer ${await this.token(signal)}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ type: 'message', textFormat: 'plain', text }),
+    const answer = await ask(`${serviceUrl.replace(/\/+$/, '')}/v3/conversations/${encodeURIComponent(id)}/${what}`, {
+      method, signal, headers: { authorization: `Bearer ${await this.token(signal)}`, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
     }, 60_000);
-    if (answer.ok) return (await jsonOf(answer)).id ?? null;
+    if (answer.ok) return answer;
     if (answer.status === 401) this.#token = null;
     const error = new EngineError({ 401: 'login_refused', 403: 'bot_blocked', 404: 'group_no_access', 429: 'rate_limited' }[answer.status] ?? `send_${answer.status}`, { left: answer.status >= 500 });
     error.retryAfter = Number(answer.headers.get('retry-after')) || undefined;
     throw error;
   }
+}
+
+/** The content of a file somebody sent. The token only goes along to an address of the bot service: a document has an address of its own, already signed. */
+export async function openFile(bot, url, signal, allowed = /^https:\/\//i) {
+  const own = bot.service.test(url ?? '');
+  if (!own && !allowed.test(url ?? '')) throw new EngineError('strange_address');
+  const answer = await ask(url, { signal, ...(own ? { headers: { authorization: `Bearer ${await bot.token(signal)}` } } : { redirect: 'follow' }) }, 30 * 60_000);
+  if (!answer.ok) throw new EngineError(`file_${answer.status}`);
+  return answer.body;
+}
+
+/** Puts a file where Teams said, after the person accepted it. The address is already signed: no token goes along. */
+export async function putFile(url, blob, signal, allowed = /^https:\/\//i) {
+  if (!allowed.test(url ?? '')) throw new EngineError('strange_address');
+  const answer = await ask(url, { method: 'PUT', body: blob, signal, headers: { 'content-range': `bytes 0-${blob.size - 1}/${blob.size}` } }, 30 * 60_000);
+  if (!answer.ok) throw new EngineError(`file_${answer.status}`);
 }
 
 // ---------------------------------------------------------------- what comes in
@@ -91,6 +111,7 @@ export function authorOf(activity, tenant) {
 
 /** The same shape as `translate`, in message.mjs, or null for what is nobody's words. `app`: the id of our bot. */
 export function translate(activity, app) {
+  if (activity?.type === 'messageDelete') return { type: 'deleted', target: String(activity.id), writtenAt: null };
   const edited = activity?.type === 'messageUpdate' && activity.channelData?.eventType === 'editMessage';
   if (activity?.type !== 'message' && !edited) return null;
   const entities = Array.isArray(activity.entities) ? activity.entities : [];
@@ -106,14 +127,19 @@ export function translate(activity, app) {
   const quote = entities.find((x) => x?.type === 'quotedReply')?.quotedReply;
   const html = attachments.filter((a) => a?.contentType === 'text/html').map((a) => String(a.content ?? '')).join('\n');
   const file = attachments.find((a) => a?.contentType === 'application/vnd.microsoft.teams.file.download.info' && a.content?.downloadUrl);
+  const picture = attachments.find((a) => /^image\//i.test(a?.contentType ?? '') && /^https?:/i.test(a.contentUrl ?? ''));
+  // A button of ours: it arrives as what the person would have typed, about the message that had it. An altered app can send anything here, as in a typed message.
+  const pressed = activity.value?.courier === 'button' && activity.replyToId ? String(activity.replyToId) : null;
   return {
     type: edited ? 'edit' : 'message', ...(edited ? { target: String(activity.id) } : {}),
     writtenAt: Date.parse(activity.timestamp) || null, tampered: false, replaced: edited,
     text: text.replace(/<quoted [^>]*\/>/g, '').trim(), mentions: [...new Set(mentions)], mentionsMe: mentions.includes(app),
-    quoted: quote?.messageId ? { id: String(quote.messageId), text: String(quote.preview ?? ''), mentions: [], author: null, mine: isBot(quote.senderId), media: null } : null,
+    quoted: quote?.messageId ? { id: String(quote.messageId), text: String(quote.preview ?? ''), mentions: [], author: null, mine: isBot(quote.senderId), media: null }
+      : pressed ? { id: pressed, text: '', mentions: [], author: null, mine: true, media: null } : null,
     // A block of someone else's words that is not an answer. To confirm with a real one: when in doubt, it counts as forwarded.
     forwarded: [...html.matchAll(/<blockquote\b[^>]*\bitemtype\s*=\s*["']([^"']*)["']/gi)].some((m) => !/\/reply$/i.test(m[1])),
-    media: !edited && file ? { name: String(file.name ?? 'document'), size: null, content: { url: file.content.downloadUrl } } : null,
+    media: edited ? null : file ? { name: String(file.name ?? 'document'), size: null, content: { url: file.content.downloadUrl } }
+      : picture ? { name: `photo.${/^image\/(png|jpe?g|gif|webp)$/i.exec(picture.contentType)?.[1].toLowerCase() ?? 'png'}`, size: null, content: { url: picture.contentUrl } } : null,
   };
 }
 

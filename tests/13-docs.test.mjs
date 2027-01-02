@@ -26,7 +26,7 @@ test('documents: every npm command exists, with the options it takes', () => {
   for (const { file, m: [line, name, rest = ''] } of uses) {
     if (file === 'docs/migrate.md' && OLD_PROGRAM.includes(name)) continue;
     assert.ok(scripts[name], `${file}: ${line}`);
-    const program = /(src|client)\/[\w]+\.(mjs|py)/.exec(scripts[name].replace('src/start.mjs setup', 'src/setup.mjs').replace('src/start.mjs telegram', 'src/telegramsetup.mjs').replace('src/python.mjs ', ''))[0];
+    const program = /(src|client)\/[\w]+\.(mjs|py)/.exec(scripts[name].replace('src/start.mjs setup', 'src/setup.mjs').replace('src/start.mjs telegram', 'src/telegramsetup.mjs').replace('src/start.mjs teams', 'src/teamssetup.mjs').replace('src/python.mjs ', ''))[0];
     for (const [option] of rest.matchAll(/--[a-z][a-z-]*/g)) assert.ok(optionsOf(program).has(option), `${file}: ${line}`);
   }
 });
@@ -43,11 +43,11 @@ test('documents: the Python programs are called with options and commands that e
 });
 
 test('documents: every setup step exists', () => {
-  const steps = new Set(all(/npm run (setup|telegram) --[^`\n#]*? --step ([a-z]+)/g).map(({ m }) => `${m[1]} ${m[2]}`));
+  const steps = new Set(all(/npm run (setup|telegram|teams) --[^`\n#]*? --step ([a-z]+)/g).map(({ m }) => `${m[1]} ${m[2]}`));
   assert.ok(steps.size >= 12);
   for (const x of steps) {
     const [command, step] = x.split(' ');
-    assert.match(read(command === 'setup' ? 'src/setup.mjs' : 'src/telegramsetup.mjs'), new RegExp(`^ \\*   npm run ${command} -- --step ${step} `, 'm'));
+    assert.match(read(command === 'setup' ? 'src/setup.mjs' : `src/${command}setup.mjs`), new RegExp(`^ \\*   npm run ${command} -- --step ${step} `, 'm'));
   }
 });
 

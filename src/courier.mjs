@@ -31,10 +31,10 @@ import { locale, localeFor } from './locales.mjs';
 import { groupPicture } from './package.mjs';
 
 /**
- * Starts the courier. Tests pass the folder, a fake `package` and the options of the Telegram channel, so nothing uses the network. With `codeInFile`, the connection code also goes
+ * Starts the courier. Tests pass the folder, a fake `package` and the options of the Telegram and Teams channels, so nothing uses the network. With `codeInFile`, the connection code also goes
  * to `code.json`, from where the setup assistant reads it; the file disappears on connecting or stopping. Returns the exit code.
  */
-export async function start({ dir, account = MAIN_ACCOUNT, package: pkg, telegram, notify: send = notify, say, auto = false, pair = false, saveTarget: save = false, codeInFile = false, step } = {}) {
+export async function start({ dir, account = MAIN_ACCOUNT, package: pkg, telegram, teams, notify: send = notify, say, auto = false, pair = false, saveTarget: save = false, codeInFile = false, step } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
   const log = createLog(c.log);
@@ -54,7 +54,7 @@ export async function start({ dir, account = MAIN_ACCOUNT, package: pkg, telegra
   const { code } = accountPaths(c, account);
   log('started', { auto });
   const onCode = codeInFile ? (text) => writeJson(code, { code: text, at: Date.now() }) : null;
-  const hub = new Hub({ c, log, notify: send, say, package: pkg, telegram, step, account, pair, saveTarget: save, onCode });
+  const hub = new Hub({ c, log, notify: send, say, package: pkg, telegram, teams, step, account, pair, saveTarget: save, onCode });
   // Ctrl+C, closing the terminal and ending the process all go through the same clean exit.
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
   const stop = () => hub.stop();
@@ -150,7 +150,7 @@ export async function doctor({ dir, say = console.log } = {}) {
   accounts.forEach(({ alias, network, primary }, i) => {
     if (accounts.length > 1) say(L.courier.accounts.heading(alias, network, primary));
     if (!answers[i]) { exit = 2; return; }
-    const { lines, missing } = readDiagnosis(answers[i], network === 'telegram' ? { ...L, courier: { ...L.courier, diagnosis: { ...L.courier.diagnosis, ...L.telegram.diagnosis } } } : L);
+    const { lines, missing } = readDiagnosis(answers[i], L[network] ? { ...L, courier: { ...L.courier, diagnosis: { ...L.courier.diagnosis, ...L[network].diagnosis } } } : L);
     say(lines.join('\n'));
     if (missing.length && !exit) exit = 1;
   });
@@ -163,7 +163,7 @@ export async function groups({ dir, account, say = console.log } = {}) {
   const L = localeFor(readJson(c.config));
   const chosen = pickAccount(c, account);
   if (!chosen) { say(L.courier.accounts.unknown(account)); return 2; }
-  if (chosen.network === 'telegram') { say(L.telegram.courier.noGroupList); return 1; }
+  if (L[chosen.network]) { say(L[chosen.network].courier.noGroupList); return 1; }
   const a = accountPaths(c, chosen.alias);
   const d = await request(a, 'groups', a.groups);
   if (!d) return 2;
@@ -194,7 +194,7 @@ export async function createGroup({ dir, account, alias, project, name, say = co
   const L = localeFor(readJson(root.config));
   const chosen = pickAccount(root, account);
   if (!chosen) { say(L.courier.accounts.unknown(account)); return 2; }
-  if (chosen.network === 'telegram') { say(L.telegram.courier.cannotCreateGroup); return 1; }
+  if (L[chosen.network]) { say(L[chosen.network].courier.cannotCreateGroup); return 1; }
   const c = accountPaths(root, chosen.alias);
   const d = await request(c, 'create-group', c.groupCreated, JSON.stringify({ alias, project, name }));
   if (!d) return 2;
@@ -212,8 +212,9 @@ export async function createGroup({ dir, account, alias, project, name, say = co
 function accountOfGroup(dir, alias, say) {
   const c = paths(dir);
   const chosen = pickAccount(c, accountOfConversation(c.contacts, alias));
-  if (chosen.network !== 'telegram') return accountPaths(c, chosen.alias);
-  say(localeFor(readJson(c.config)).telegram.courier.cannotManageGroup);
+  const bot = localeFor(readJson(c.config))[chosen.network];
+  if (!bot) return accountPaths(c, chosen.alias);
+  say(bot.courier.cannotManageGroup);
   return null;
 }
 
@@ -293,8 +294,9 @@ export async function readStdin(maxLength = 200) {
 export async function pair({ dir, account = MAIN_ACCOUNT, ...rest } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
-  if (pickAccount(c, account)?.network === 'telegram') {
-    console.error(L.telegram.courier.noPairing);
+  const bot = L[pickAccount(c, account)?.network];
+  if (bot) {
+    console.error(bot.courier.noPairing);
     return 2;
   }
   if (!readContacts(c.contacts, account).sendFrom) {
@@ -316,8 +318,9 @@ export async function pair({ dir, account = MAIN_ACCOUNT, ...rest } = {}) {
 export async function target({ dir, account = MAIN_ACCOUNT, typed = '', ...rest } = {}) {
   const c = paths(dir);
   const L = localeFor(readJson(c.config));
-  if (pickAccount(c, account)?.network === 'telegram') {
-    console.error(L.telegram.courier.noPairing);
+  const bot = L[pickAccount(c, account)?.network];
+  if (bot) {
+    console.error(bot.courier.noPairing);
     return 2;
   }
   const number = typed ? cleanNumber(typed) : readContacts(c.contacts, account).notifyTo;

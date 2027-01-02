@@ -814,6 +814,9 @@ class Accounts(Base):
         r = c.notify("hi", to="telegram")
         phrase = next(v for v in r.values() if isinstance(v, str) and v.startswith("Sent"))
         self.assertIn("accepted by Telegram", phrase)
+        k.receipt = {"state": "failed", "reason": "no_files_in_group", "network": "teams"}
+        r = c.notify("hi", to="telegram")
+        self.assertTrue(any("Teams takes only pictures" in v for v in r.values() if isinstance(v, str)), r)
 
     def test_what_the_first_start_left_out_does_not_come_in_the_second(self) -> None:
         k = self.courier()

@@ -236,6 +236,8 @@ export class Telegram {
   /** The name the person chose to show. It proves nothing. */
   publicName(msg) { return [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '); }
 
+  groupName(msg) { return msg.chat.title; }
+
   pack(msg) { return JSON.stringify(msg); }
 
   unpack(text) { return JSON.parse(text); }

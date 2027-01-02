@@ -20,6 +20,8 @@ groups.json
 group-created.json
 members-added.json
 admin-made.json
+picture-set.json
+group-invite.json
 quotes.json
 contact-requests.json
 guests.json
@@ -29,6 +31,8 @@ link.json
 linked.json
 bot.json
 first-bot.json
+teams.json
+teams-*.json
 accounts/
 voice.env
 voice.env.*

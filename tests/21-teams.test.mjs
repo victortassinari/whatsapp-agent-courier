@@ -1,4 +1,4 @@
-/** The Teams channel, in the making: over a fake Microsoft on this computer. */
+/** The protocol of Teams: over a fake Microsoft on this computer. */
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { TeamsBot, TeamsListener, authorOf, conversationOf, isLogin, translate } from '../src/teams.mjs';

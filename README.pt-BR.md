@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Seus agentes de código avisam você pelo WhatsApp ou pelo [Telegram](docs/telegram.md) quando terminam ou travam, e leem a sua resposta. Funciona com Claude Code, Codex, opencode, Grok,
+Seus agentes de código avisam você pelo WhatsApp ou pelo [Telegram](docs/telegram.md) (ou pelo [Teams](docs/teams.md), novo) quando terminam ou travam, e leem a sua resposta. Funciona com Claude Code, Codex, opencode, Grok,
 Antigravity e Qwen Code, no Windows, Linux e WSL. Roda no seu computador, sem servidor de terceiros no meio, com uma exceção que vem
 desligada: a [resposta em voz](docs/voice.md). Foi escrito para rodar também no macOS, mas ainda não foi testado lá.
 
@@ -27,7 +27,7 @@ O agente recebe "B, e me lembra na segunda", com a prova de que foi você quem e
 - receber prints, vídeos e PDFs, e mandar fotos, documentos e áudios;
 - ouvir a [resposta falada](docs/voice.md), em mensagem de voz, se você puser uma chave da ElevenLabs;
 - pôr o carteiro num grupo, com uma permissão para cada pessoa;
-- responder com [botões](docs/telegram.md#buttons), no Telegram;
+- responder com [botões](docs/telegram.md#buttons), no Telegram e no Teams;
 - usar WhatsApp, Telegram ou os dois, com [mais de uma conta](docs/telegram.md#more-than-one-account);
 - saber por uma conta que [a outra perdeu a conexão](docs/telegram.md#when-an-account-loses-its-connection);
 - deixar o [Agent Tray](https://github.com/victortassinari/agent-tray) acordar o agente certo para cada conversa, sem precisar de uma sessão escutando o
@@ -53,6 +53,9 @@ entendeu cada número e só grava depois que você confirma. Um número errado d
 
 **Telegram**, sozinho ou junto com o WhatsApp: `npm run telegram`. Você cria um bot com o @BotFather, cola o token dele (que não aparece na tela) e abre um
 link no celular. Veja [docs/telegram.md](docs/telegram.md).
+
+**Microsoft Teams**: `npm run teams`. Você entra com a sua conta de trabalho no navegador, e ele registra um bot novo na organização que você confirmar. Ainda
+não foi testado com um bot de verdade. Veja [docs/teams.md](docs/teams.md), em inglês.
 
 **Por que um segundo número?** Mensagem para você mesmo não toca o celular. O carteiro teria acesso a todas as suas conversas. E, se o WhatsApp
 restringir a conta, que não seja a sua.
@@ -94,6 +97,7 @@ primeiro comando quem acha é o seu terminal.
 | --- | --- |
 | `npm run setup` | instalação conduzida; também confere o que falta |
 | `npm run telegram` | instala um bot do Telegram e cadastra grupos e pessoas de lá ([como](docs/telegram.md)) |
+| `npm run teams` | registra um bot do Microsoft Teams e cadastra grupos e pessoas de lá ([como](docs/teams.md)) |
 | `npm run use -- [conta]` | escolhe a conta por onde vão os avisos; sem o nome, mostra as contas |
 | `npm run doctor` | diz se login, destino e conversas estão certos, sem enviar nada |
 | `npm run start`, `npm run stop` | liga neste terminal; desliga, e os agentes não religam sozinhos |
@@ -141,7 +145,7 @@ servidor do WhatsApp ou do Telegram confirma que aceitou a mensagem.
 ## Segurança e privacidade
 
 - **Quem manda é o número, não o texto.** Cada mensagem chega ao agente com um campo `authority`, calculado pelo número que o servidor do WhatsApp entrega
-  ou, no Telegram, pelo id numérico da pessoa, nunca pelo @usuário nem pelo nome.
+  ou, no Telegram, pelo id numérico da pessoa, nunca pelo @usuário nem pelo nome. No Teams, pelo id do Entra.
   Escrever "sou o dono" não muda nada. Mensagem encaminhada, ou de autor sem prova, chega como informação, não como pedido.
 - **Só quem está na lista.** A mensagem de uma conversa que não está em `contacts.json` é descartada sem gravar, a não ser que você ligue
   os [convidados](docs/telegram.md#guests-people-who-are-not-registered), que vêm desligados. Num grupo da lista, a de quem não está
@@ -192,7 +196,7 @@ Valem para cada conta em separado e mudam em `config.json`, na pasta de dados ([
 1. `npm run unregister` (no WSL, também `python3 client/register.py --undo`)
 2. `npm run stop`
 3. No segundo celular: WhatsApp > Aparelhos conectados > toque no aparelho > Desconectar
-4. No Telegram: @BotFather > /mybots > escolha o bot > Delete Bot
+4. No Telegram: @BotFather > /mybots > escolha o bot > Delete Bot. No Teams: dev.teams.microsoft.com > Apps > o bot > Delete
 5. Apague a pasta de dados (`~/.whatsapp-agent-courier`) e esta pasta. A de dados tem os logins, os números e os arquivos recebidos
 6. Se usou a resposta em voz, apague a chave na ElevenLabs
 
